@@ -1,0 +1,7 @@
+//! Immutable persistent block and inline document AST.
+
+package x.text.doc
+
+pub struct NodeId {
+    pub raw: u64,
+}

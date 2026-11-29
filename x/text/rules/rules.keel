@@ -1,0 +1,3 @@
+//! Modular editing policies, Markdown input shorthands, and CJK/smart typography.
+
+package x.text.rules

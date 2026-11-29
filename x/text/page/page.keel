@@ -1,0 +1,3 @@
+//! Viewport-windowed page layout, spring choreography, and CanvasTape surface renderer.
+
+package x.text.page

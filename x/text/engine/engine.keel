@@ -1,0 +1,3 @@
+//! Deterministic clock-free editor transaction engine and preview dispatcher.
+
+package x.text.engine

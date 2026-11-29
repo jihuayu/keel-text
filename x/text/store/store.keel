@@ -1,0 +1,3 @@
+//! Local-first SQLite notebook persistence, FTS5 indexing, and verified backups.
+
+package x.text.store

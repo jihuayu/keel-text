@@ -1,0 +1,3 @@
+//! Incremental code-fence syntax tokenization.
+
+package x.text.syntax

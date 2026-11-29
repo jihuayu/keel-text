@@ -1,0 +1,3 @@
+//! Markdown, TSV, HTML, and vector PDF import/export pipelines.
+
+package x.text.export

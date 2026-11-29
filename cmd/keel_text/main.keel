@@ -1,0 +1,7 @@
+//! Entry point for the keel-text native writing workspace.
+
+package main
+
+pub fn main() -> i32 {
+    return 0
+}

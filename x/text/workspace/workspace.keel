@@ -1,0 +1,3 @@
+//! Multi-pane workspace shell, card overview, command palette, and AgentBridge wiring.
+
+package x.text.workspace

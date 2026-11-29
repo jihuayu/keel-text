@@ -1,0 +1,3 @@
+//! Pure-Keel math expression parser and OpenType MATH box layout.
+
+package x.text.math
