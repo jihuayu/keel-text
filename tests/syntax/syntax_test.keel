@@ -326,6 +326,18 @@ fn test_other_grammars() {
     check_group(Language.Bash, "if echo \"$file\"; then # note", "$file", HighlightGroup.Property)
     check_group(Language.Markdown, "<em title=\"note\">", "em", HighlightGroup.Tag)
     check_group(Language.Markdown, "<em title=\"note\">", "title", HighlightGroup.Attribute)
+    let inline_source = "```foo```"
+    let inline = lex_line(Language.Markdown, inline_source, LineLexState.initial()) orelse {
+        assert_msg(false, "lex allocation failed")
+        return
+    }
+    defer inline.destroy()
+    check_partition(inline, inline_source)
+    check_token(inline, inline_source, "```foo```", HighlightGroup.String)
+    assert_msg(
+        inline.out_state.same(LineLexState.initial()),
+        "inline backticks opened a Markdown fence",
+    )
     check_group(Language.Diff, "@@ -3,1 +3,2 @@", "@@ -3,1 +3,2 @@", HighlightGroup.KeywordControl)
     check_group(Language.Diff, "+added", "+added", HighlightGroup.String)
     check_group(Language.Unknown, "value=\"x#y\" 23 # note", "\"x#y\"", HighlightGroup.String)

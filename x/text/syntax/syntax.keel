@@ -853,6 +853,11 @@ impl Lexer {
         if byte == BACKTICK || byte == 126 {
             let end = text.run(self.indent, byte)
             if end - self.indent >= 3 {
+                if byte == BACKTICK {
+                    let mut info = end
+                    while info < text.size && text.at(info) != BACKTICK { info += 1 }
+                    if info < text.size { return false }
+                }
                 self.state.markdown_fence = byte
                 self.state.markdown_width = end - self.indent
                 self.take(self.indent, HighlightGroup.Plain)
