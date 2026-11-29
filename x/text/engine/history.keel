@@ -381,7 +381,8 @@ pub fn apply(state: EngineState, tx: Transaction) -> Result[EngineState, EngineE
     } else {
         inverse.destroy()
     }
-    return Ok(record_intent(state, next, seq, tx.source, tx.timestamp_ms, IntentCommand.Apply(tx)))
+    return Ok(record_intent(state, next, seq, tx.source, tx.timestamp_ms,
+        IntentCommand.Apply(tx.copy_for_intent())))
 }
 
 fn record_intent(before: EngineState, after: EngineState, seq: IntentSeq, source: UndoSource,

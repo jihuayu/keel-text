@@ -82,10 +82,19 @@ impl Transaction {
         return next
     }
 
-    // Transactions own their step vector. Callers disposing a transaction
-    // that will not be retained by history must release it explicitly.
+    // A transaction owns its step vector. apply retains an independent copy in
+    // the intent log, so callers may destroy it after apply returns.
     pub fn destroy(self) -> void {
         self.steps.destroy()
+    }
+
+    // Intent records must not alias caller-owned transaction storage.
+    fn copy_for_intent(self) -> Transaction {
+        let copied = Vec[TxStep].with_capacity(self.step_count())
+        for step in self.steps { copied.push(step) }
+        return Transaction {
+            steps: copied, source: self.source, timestamp_ms: self.timestamp_ms, group: self.group,
+        }
     }
 
     pub fn step_count(self) -> i64 { return self.steps.len() }
