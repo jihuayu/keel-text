@@ -2,15 +2,21 @@
 
 package tests.rules
 
+import std.collections.{Vec}
 import std.text.{byte_len}
 
 import x.text.rules.{
+    AutoPair,
     GhostMode,
     RuleAction,
     RuleKind,
     TextRange,
+    auto_pair_backspace,
+    auto_pair_input,
+    default_auto_pairs,
     markdown_input,
     markdown_task_input,
+    smart_punctuation_input,
 }
 
 fn require[T](value: Option[T], message: String) -> T {
@@ -190,6 +196,108 @@ test "Markdown ignores escaped incomplete and multiline delimiters" {
     assert_msg(markdown_input("a*word*b", -1) == None, "negative caret")
     let action = require(markdown_input("a *word* end", 8), "expected inline action")
     assert_eq(action.edit.apply("a *word* end") orelse "", "a word end")
+}
+
+test "default auto-pairs insert skip and tear down through one backspace" {
+    let pairs = default_auto_pairs()
+    assert_eq(pairs.len(), 8)
+    let mut index = 0
+    while index < pairs.len() {
+        let pair = require(pairs.get(index), "configured pair")
+        let inserted = require(
+            auto_pair_input("中 ", 4, pair.open, pairs),
+            "expected pair insertion",
+        )
+        let paired = require(inserted.edit.apply("中 "), "apply insertion")
+        assert_eq(paired, "中 " ++ pair.open ++ pair.close)
+        assert_eq(inserted.caret, 4 + byte_len(pair.open))
+        match inserted.kind {
+            RuleKind.InsertPair => {},
+            _ => assert_msg(false, "expected insert action"),
+        }
+        let skipped = require(
+            auto_pair_input(paired, inserted.caret, pair.close, pairs),
+            "expected closer skip",
+        )
+        assert_eq(skipped.edit.apply(paired) orelse "", paired)
+        assert_eq(skipped.caret, byte_len(paired))
+        match skipped.kind {
+            RuleKind.SkipCloser => {},
+            _ => assert_msg(false, "expected skip action"),
+        }
+        let removed = require(
+            auto_pair_backspace(paired, inserted.caret, pairs),
+            "expected teardown",
+        )
+        assert_eq(removed.edit.apply(paired) orelse "", "中 ")
+        assert_eq(removed.caret, 4)
+        match removed.kind {
+            RuleKind.DeletePair => {},
+            _ => assert_msg(false, "expected delete action"),
+        }
+        index += 1
+    }
+}
+
+test "pair configuration and editing context control insertion and teardown" {
+    let configured = Vec[AutoPair].new()
+    configured.push(AutoPair { open: "<%", close: "%>" })
+    let opened = require(auto_pair_input("tail", 0, "<%", configured), "custom pair")
+    assert_eq(opened.edit.apply("tail") orelse "", "<%%>tail")
+    let removed = require(auto_pair_backspace("<%%>tail", 2, configured), "custom teardown")
+    assert_eq(removed.edit.apply("<%%>tail") orelse "", "tail")
+    assert_msg(auto_pair_input("", 0, "(", configured) == None, "disabled default")
+    let pairs = default_auto_pairs()
+    assert_msg(auto_pair_input("don", 3, "'", pairs) == None, "apostrophe")
+    assert_msg(auto_pair_input("\\", 1, "(", pairs) == None, "escaped delimiter")
+    assert_msg(auto_pair_backspace("(x)", 2, pairs) == None, "nonempty pair")
+    assert_msg(auto_pair_backspace("([)]", 2, pairs) == None, "mismatched pair")
+    assert_msg(auto_pair_backspace("「」", 2, pairs) == None, "mid-scalar caret")
+    assert_msg(auto_pair_backspace("\\()", 2, pairs) == None, "escaped opener")
+}
+
+test "smart dashes promote sequentially and restore all typed hyphens" {
+    let en = require(smart_punctuation_input("a-b", 2, "-", None), "en dash")
+    let intermediate = require(en.action.edit.apply("a-b"), "apply en dash")
+    assert_eq(intermediate, "a–b")
+    assert_eq(en.action.caret, 4)
+    let reverted_en = require(en.backspace(intermediate, en.action.caret), "revert en dash")
+    assert_eq(reverted_en.edit.apply(intermediate) orelse "", "a--b")
+    assert_eq(reverted_en.caret, 3)
+
+    let em = require(
+        smart_punctuation_input(intermediate, en.action.caret, "-", Some(en)),
+        "em dash",
+    )
+    let final_text = require(em.action.edit.apply(intermediate), "apply em dash")
+    assert_eq(final_text, "a—b")
+    let reverted_em = require(em.backspace(final_text, em.action.caret), "revert em dash")
+    assert_eq(reverted_em.edit.apply(final_text) orelse "", "a---b")
+    assert_eq(reverted_em.caret, 4)
+    assert_msg(em.backspace("a–b", em.action.caret) == None, "stale token")
+    assert_msg(em.backspace(final_text, 1) == None, "cursor moved")
+    assert_msg(smart_punctuation_input(intermediate, 4, "-", None) == None, "literal en dash")
+
+    let raw = require(smart_punctuation_input("a--b", 3, "-", None), "raw triple hyphen")
+    assert_eq(raw.action.edit.apply("a--b") orelse "", "a—b")
+}
+
+test "smart quotes follow prose context and one backspace restores straight quotes" {
+    let open = require(smart_punctuation_input("(", 1, "\"", None), "opening double quote")
+    assert_eq(open.action.edit.apply("(") orelse "", "(“")
+    let close = require(smart_punctuation_input("“你好", 9, "\"", None), "closing double quote")
+    assert_eq(close.action.edit.apply("“你好") orelse "", "“你好”")
+    let backspace = require(close.backspace("“你好”", 12), "restore double quote")
+    assert_eq(backspace.edit.apply("“你好”") orelse "", "“你好\"")
+    assert_eq(backspace.caret, 10)
+    let opening_single = require(
+        smart_punctuation_input("「", 3, "'", None),
+        "opening single quote",
+    )
+    assert_eq(opening_single.action.edit.apply("「") orelse "", "「‘")
+    let apostrophe = require(smart_punctuation_input("dont", 3, "'", None), "apostrophe")
+    assert_eq(apostrophe.action.edit.apply("dont") orelse "", "don’t")
+    assert_msg(smart_punctuation_input("\\", 1, "'", None) == None, "escaped quote")
 }
 
 fn main() -> void {
