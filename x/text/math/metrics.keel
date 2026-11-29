@@ -1,0 +1,118 @@
+//! OpenType MATH constants in em units.
+
+package x.text.math
+
+// Display and non-display variants of constants from MathConstants.
+pub struct MathVerticalMetrics {
+    pub fraction_numerator_shift_up: f64,
+    pub fraction_denominator_shift_down: f64,
+    pub fraction_numerator_gap_min: f64,
+    pub fraction_denominator_gap_min: f64,
+    pub radical_vertical_gap: f64,
+    pub stack_gap_min: f64,
+}
+
+// Normalize font design units by unitsPerEm and percentages by 100.
+// Scale factors are relative to the original em, including scriptscript.
+pub struct MathMetrics {
+    pub axis_height: f64,
+    pub script_scale: f64,
+    pub scriptscript_scale: f64,
+    pub display_operator_min_height: f64,
+    pub fraction_rule_thickness: f64,
+    pub fraction_side_padding: f64,
+    pub superscript_shift_up: f64,
+    pub superscript_shift_up_cramped: f64,
+    pub superscript_bottom_min: f64,
+    pub superscript_baseline_drop_max: f64,
+    pub superscript_bottom_max_with_subscript: f64,
+    pub subscript_shift_down: f64,
+    pub subscript_top_max: f64,
+    pub subscript_baseline_drop_min: f64,
+    pub sub_superscript_gap_min: f64,
+    pub space_after_script: f64,
+    pub upper_limit_gap_min: f64,
+    pub upper_limit_baseline_rise_min: f64,
+    pub lower_limit_gap_min: f64,
+    pub lower_limit_baseline_drop_min: f64,
+    pub radical_rule_thickness: f64,
+    pub radical_extra_ascender: f64,
+    pub radical_kern_before_degree: f64,
+    pub radical_kern_after_degree: f64,
+    pub radical_degree_bottom_raise: f64,
+    pub delimiter_min_height: f64,
+    pub delimiter_clearance: f64,
+    pub delimiter_rule_thickness: f64,
+    pub min_connector_overlap: f64,
+    pub delimited_gap: f64,
+    pub matrix_column_gap: f64,
+    pub operator_gap: f64,
+    pub text: MathVerticalMetrics,
+    pub display: MathVerticalMetrics,
+}
+
+impl MathMetrics {
+    pub fn defaults() -> MathMetrics {
+        return MathMetrics {
+            axis_height: 0.25,
+            script_scale: 0.8,
+            scriptscript_scale: 0.6,
+            display_operator_min_height: 1.3,
+            fraction_rule_thickness: 0.06,
+            fraction_side_padding: 0.12,
+            superscript_shift_up: 0.42,
+            superscript_shift_up_cramped: 0.34,
+            superscript_bottom_min: 0.12,
+            superscript_baseline_drop_max: 0.30,
+            superscript_bottom_max_with_subscript: 0.38,
+            subscript_shift_down: 0.25,
+            subscript_top_max: 0.32,
+            subscript_baseline_drop_min: 0.08,
+            sub_superscript_gap_min: 0.24,
+            space_after_script: 0.05,
+            upper_limit_gap_min: 0.16,
+            upper_limit_baseline_rise_min: 0.35,
+            lower_limit_gap_min: 0.16,
+            lower_limit_baseline_drop_min: 0.35,
+            radical_rule_thickness: 0.06,
+            radical_extra_ascender: 0.06,
+            radical_kern_before_degree: 0.10,
+            radical_kern_after_degree: -0.18,
+            radical_degree_bottom_raise: 0.60,
+            delimiter_min_height: 0.9,
+            delimiter_clearance: 0.06,
+            delimiter_rule_thickness: 0.06,
+            min_connector_overlap: 0.02,
+            delimited_gap: 0.09,
+            matrix_column_gap: 0.5,
+            operator_gap: 0.16,
+            text: MathVerticalMetrics {
+                fraction_numerator_shift_up: 0.48,
+                fraction_denominator_shift_down: 0.38,
+                fraction_numerator_gap_min: 0.08,
+                fraction_denominator_gap_min: 0.08,
+                radical_vertical_gap: 0.08,
+                stack_gap_min: 0.18,
+            },
+            display: MathVerticalMetrics {
+                fraction_numerator_shift_up: 0.68,
+                fraction_denominator_shift_down: 0.68,
+                fraction_numerator_gap_min: 0.18,
+                fraction_denominator_gap_min: 0.18,
+                radical_vertical_gap: 0.18,
+                stack_gap_min: 0.42,
+            },
+        }
+    }
+}
+
+// Shaped run measurements normalized to 1 em. Ascent and descent are
+// nonnegative, and italic correction is the additional superscript offset.
+pub struct MathGlyphMetrics {
+    pub advance: f64,
+    pub ascent: f64,
+    pub descent: f64,
+    pub italic_correction: f64,
+}
+
+pub type MathMeasureGlyphs = fn(String) -> MathGlyphMetrics
