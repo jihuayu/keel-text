@@ -185,6 +185,31 @@ test "Markdown edits preserve NUL bytes in the replaced range" {
     assert_eq(require(action.edit.inverse().apply(applied), "undo Markdown edit"), source)
 }
 
+test "Markdown task conversion preserves body text after NUL" {
+    let source = "[x] \0milk"
+    assert_msg(
+        markdown_task_input(source, byte_len(source)) == None,
+        "checkbox prefix must not consume the NUL body",
+    )
+    let task = require(markdown_task_input(source, 4), "expected checkbox prefix")
+    assert_eq(task.edit.apply(source) orelse "", "\0milk")
+}
+
+test "Markdown fence and link metadata preserve NUL bytes" {
+    match assert_block("```ke\0el ").kind {
+        RuleKind.FencedCode(info) => assert_eq(info, "ke\0el"),
+        _ => assert_msg(false, "expected fence with NUL info"),
+    }
+    match assert_block("```ke\0el\r\n").kind {
+        RuleKind.FencedCode(info) => assert_eq(info, "ke\0el"),
+        _ => assert_msg(false, "expected committed fence with NUL info"),
+    }
+    match assert_inline("hi [text](ur\0l)", "text", "[", "](ur\0l)").kind {
+        RuleKind.Link(url) => assert_eq(url, "ur\0l"),
+        _ => assert_msg(false, "expected link with NUL destination"),
+    }
+}
+
 test "Notation visibility follows caret and deletion ranges and can be forced" {
     let action = markdown("**word**")
     let open = require(action.ghosts.get(0), "expected opening ghost")
