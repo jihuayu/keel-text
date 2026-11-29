@@ -6,15 +6,20 @@ import verification
 
 import std.bytes.{Bytes}
 import std.encoding.{ByteString, u32_decode_le, u32_encode_le}
-import std.fs.{OsFs, path_basename, path_dirname, path_join}
+import std.fs.{FsErr, OsFs, path_basename, path_dirname, path_join}
 import std.mem.{MutIsland}
 import x.sqlite.{SqliteDb}
+
+extern "c" fn open(path: String, flags: i32) -> i32
+extern "c" fn fsync(fd: i32) -> i32
+extern "c" fn close(fd: i32) -> i32
 
 // Fixed header, little-endian CRC-32, raw SQLite image.
 const SNAPSHOT_MAGIC = "KTEXT-SNAPSHOT-1\n"
 const SNAPSHOT_FILE = "notebook.ktext"
 const STAGED_DB = ".verify.sqlite"
 const RECOVERED_DB = "notebook.sqlite"
+const POSIX_O_RDONLY: i32 = 0
 
 pub struct BackupSnapshot {
     pub path: String,
@@ -54,6 +59,17 @@ fn open_directory(path: String) -> Result[OsFs, StoreErr] {
     return Ok(fs)
 }
 
+// write_bytes_atomic syncs file contents before its rename. The containing
+// directory entries are not durable until both directories are synced.
+fn sync_directory(path: String) -> Result[void, StoreErr] {
+    let descriptor = unsafe { open(path, POSIX_O_RDONLY) }
+    if descriptor < 0 { return Err(StoreErr.FileSystem(FsErr.Other)) }
+    let synced = unsafe { fsync(descriptor) }
+    let closed = unsafe { close(descriptor) }
+    if synced != 0 || closed != 0 { return Err(StoreErr.FileSystem(FsErr.Other)) }
+    return Ok(void)
+}
+
 struct BackupArea {
     fs: OsFs,
     root: String,
@@ -76,6 +92,10 @@ impl BackupArea {
 
     fn write(self, file: String, bytes: Bytes) -> Result[void, StoreErr] {
         self.fs.write_bytes_atomic(self.relative(file), bytes) catch |error| { return Err(StoreErr.FileSystem(error)) }
+        // Persist the renamed file entry in its generation directory, then
+        // persist that generation directory entry in the backup root.
+        try sync_directory(path_join(self.root, self.name))
+        try sync_directory(self.root)
         return Ok(void)
     }
 
@@ -89,6 +109,8 @@ impl BackupArea {
 
     fn discard(self) -> void {
         self.clean_stage()
+        self.fs.remove(self.relative(SNAPSHOT_FILE)) catch |_| {}
+        self.fs.remove(self.relative(RECOVERED_DB)) catch |_| {}
         self.fs.remove(self.name) catch |_| {}
     }
 }

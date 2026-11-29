@@ -8,6 +8,7 @@ import std.bytes.{Bytes}
 import std.collections.{Vec}
 import std.encoding.{crc32_str, u32_encode_le}
 import std.fs.{path_basename, path_dirname, path_join}
+import std.text.{repeat}
 import x.sqlite.{SqliteDb}
 import x.text.doc.{Document}
 import x.text.store.{
@@ -20,6 +21,57 @@ fn expect_corrupt[T](result: Result[T, StoreErr]) -> void {
         Err(StoreErr.Corrupt(_)) => {},
         _ => { assert_msg(false, "expected corruption rejection") },
     }
+}
+
+fn expect_publication_sync_failure(width: i64, count: i64) -> void {
+    let directory = TestDirectory.create()
+    defer directory.close()
+    let store = require_store(Store.open(":memory:"))
+    defer require_ok(store.close())
+    require_store(store.create_note("alpha", "Archive", "", Document.empty()))
+    let backup = require_store(store.backup(directory.path(".")))
+    defer directory.remove_generation(backup.path)
+
+    let segment = repeat("d", width)
+    let mut relative = segment
+    let mut index = 1
+    while index < count {
+        relative = path_join(relative, segment)
+        index += 1
+    }
+    require_ok(directory.fs.mkdir_all(relative))
+    defer {
+        let mut path = relative
+        let mut remaining = count
+        while remaining > 0 {
+            directory.fs.remove(path) catch |_| {}
+            remaining -= 1
+            path = path_dirname(path)
+        }
+    }
+    let destination = directory.path(relative)
+    match store.backup(destination) {
+        Err(StoreErr.FileSystem(_)) => {},
+        _ => { assert_msg(false, "backup reports directory sync failure") },
+    }
+    match restore_backup(backup.path, destination) {
+        Err(StoreErr.FileSystem(_)) => {},
+        _ => { assert_msg(false, "restore reports directory sync failure") },
+    }
+}
+
+@cfg(target_os: "macos")
+test "backup and restore report generation directory sync failures" {
+    // MAXPATHLEN is 1024: the destination root is openable, but appending
+    // the generated directory name makes the fsync path too long.
+    expect_publication_sync_failure(240, 4)
+}
+
+@cfg(target_os: "linux")
+test "backup and restore report generation directory sync failures" {
+    // PATH_MAX is 4096: the destination root is openable, but appending the
+    // generated directory name makes the fsync path too long.
+    expect_publication_sync_failure(250, 16)
 }
 
 test "online backup sees committed WAL data and restores an independent notebook" {
