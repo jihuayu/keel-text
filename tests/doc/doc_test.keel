@@ -294,6 +294,23 @@ fn check_malformed_utf8_offsets() {
     assert_msg(InlineContent.plain(malformed_span) == None, "reject malformed plain text")
 }
 
+test "rejected plain text preserves arena usage" { check_plain_rejection_allocations() }
+
+fn check_plain_rejection_allocations() {
+    let arena = ArenaMgr.create(64 * 1024)
+    defer arena.destroy()
+    with (mem: arena) {
+        let malformed = "0123456789abcdefghijklmnop" ++ byte_slice("é", 0, 1)
+        let used = arena.used()
+        let mut attempt = 0
+        while attempt < 64 {
+            assert_msg(InlineContent.plain(malformed) == None, "reject malformed plain text")
+            assert_msg(arena.used() == used, "rejected plain text preserves arena usage")
+            attempt += 1
+        }
+    }
+}
+
 test "normalization and hashing preserve embedded NULs" { check_embedded_nul() }
 
 fn check_embedded_nul() {
@@ -715,6 +732,7 @@ fn main() {
     check_inline_splitting()
     check_unicode_offsets()
     check_malformed_utf8_offsets()
+    check_plain_rejection_allocations()
     check_embedded_nul()
     check_block_kinds()
     check_document_persistence()
