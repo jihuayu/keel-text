@@ -3,6 +3,7 @@
 package x.text.rules
 
 import grapheme
+import spacing
 import typing
 import word
 

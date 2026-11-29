@@ -13,6 +13,7 @@ import x.text.rules.{
     TextRange,
     auto_pair_backspace,
     auto_pair_input,
+    cjk_latin_spacing,
     default_auto_pairs,
     grapheme_boundaries,
     markdown_input,
@@ -345,9 +346,46 @@ test "word boundaries honor lookahead, ignored classes and regional indicator pa
     assert_boundaries(word_boundaries("👩🏽‍💻!"), [0, 15, 16])
 }
 
+test "CJK Latin spacing edits apply right to left and reverse in the other order" {
+    let source = "读café好 한글Latinかな カレー2"
+    let edits = cjk_latin_spacing(source)
+    assert_eq(edits.len(), 5)
+    let mut text = source
+    let mut index = 0
+    let mut previous = byte_len(source)
+    while index < edits.len() {
+        let edit = require(edits.get(index), "expected spacing edit")
+        assert_msg(edit.range.start < previous, "descending byte offsets")
+        assert_eq(edit.range.start, edit.range.end)
+        assert_eq(edit.replacement, " ")
+        previous = edit.range.start
+        text = require(edit.apply(text), "apply spacing edit")
+        index += 1
+    }
+    assert_eq(text, "读 café 好 한글 Latin かな カレー 2")
+    assert_eq(cjk_latin_spacing(text).len(), 0)
+    while index > 0 {
+        index -= 1
+        let edit = require(edits.get(index), "expected spacing edit")
+        text = require(edit.inverse().apply(text), "undo spacing edit")
+    }
+    assert_eq(text, source)
+}
+
+test "spacing preserves existing whitespace, punctuation, emoji and grapheme extenders" {
+    assert_eq(cjk_latin_spacing("中  A\t日，B한\nZ中😀A 中6️⃣B").len(), 2)
+    assert_eq(cjk_latin_spacing("中  A\t日，B 한\nZ 中😀A 中6️⃣B").len(), 0)
+    let han = require(cjk_latin_spacing("葛󠄀A").first(), "Han with variation selector")
+    assert_eq(han.range.start, 7)
+    let hangul = require(cjk_latin_spacing("Latin한").first(), "decomposed Hangul")
+    assert_eq(hangul.range.start, 5)
+}
+
 fn main() -> void {
     let action = markdown("**keel**")
     assert_eq(action.edit.apply("**keel**") orelse "", "keel")
     assert_boundaries(grapheme_boundaries("中é"), [0, 3, 6])
     assert_boundaries(word_boundaries("中文Keel"), [0, 3, 6, 10])
+    let spacing = require(cjk_latin_spacing("中A").first(), "spacing between scripts")
+    assert_eq(spacing.apply("中A") orelse "", "中 A")
 }
