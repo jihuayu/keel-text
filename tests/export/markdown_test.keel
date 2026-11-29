@@ -162,6 +162,16 @@ fn markdown_inline_math() {
         "math owns its interior link-like text and keeps the destination")
     assert_msg(linked_math.equals(import_markdown(export_markdown(linked_math))), "linked math round-trips")
 
+    let digit_math = import_markdown("[$1](b)$](u)")
+    let digit_link = digit_math.root(0) orelse { return assert_msg(false, "missing digit-linked math paragraph") }
+    assert_eq(digit_link.inline().span_count(), 1)
+    let digit_span = digit_link.inline().span(0) orelse { return assert_msg(false, "missing digit-linked math span") }
+    assert_eq(digit_span.text(), "1](b)")
+    assert_msg(digit_span.marks().equals(MarkSet.from_marks([Mark.InlineMath, Mark.Link("u")])),
+        "digit-leading math keeps its interior link-like text and enclosing destination")
+    assert_msg(digit_math.equals(import_markdown(export_markdown(digit_math))),
+        "digit-leading linked math round-trips")
+
     let trailing_digit = import_markdown("[$a](b)$2](u)")
     let trailing_paragraph = trailing_digit.root(0) orelse { return assert_msg(false, "missing trailing-digit paragraph") }
     assert_eq(trailing_paragraph.inline().span_count(), 2)
