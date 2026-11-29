@@ -13,6 +13,7 @@ test "Markdown preserves escaped table cells and normalized rich runs" { markdow
 
 test "Markdown preserves linked code spans and multiline code payloads" { markdown_linked_code() }
 test "Markdown keeps inline TeX opaque and round-trips its delimiters" { markdown_inline_math() }
+test "Markdown emits paragraph and heading descendants in document order" { markdown_descendants() }
 
 fn markdown_round_trip() {
     let source = "﻿---\r\ntitle: \"A 文\"\r\nlabels: [one, two]\r\n# keep this\r\n---\r\n\r\n" ++
@@ -154,6 +155,28 @@ fn markdown_inline_math() {
         "delimiter-sensitive payload and overlapping code mark round-trip")
 }
 
+fn fixture_block(id: u64, kind: BlockKind, text: String) -> Block {
+    return Block.leaf(NodeId.create(id), kind, InlineContent.plain(text) orelse InlineContent.empty())
+}
+
+fn markdown_descendants() {
+    let code = fixture_block(3, BlockKind.CodeFence("keel"), "leaf")
+    let child = fixture_block(2, BlockKind.Paragraph, "- Child").with_children([code])
+    let heading_child = fixture_block(5, BlockKind.Paragraph, "Heading child")
+    let quoted_child = fixture_block(8, BlockKind.Paragraph, "Quoted descendant")
+    let quoted_heading = fixture_block(7, BlockKind.Heading(4), "Quoted heading").with_children([quoted_child])
+    let quote = fixture_block(6, BlockKind.Quote, "").with_children([quoted_heading])
+    let heading = fixture_block(4, BlockKind.Heading(2), "Section").with_children([heading_child, quote])
+    let parent = fixture_block(1, BlockKind.Paragraph, "Parent").with_children([child, heading])
+    let sibling = fixture_block(9, BlockKind.Paragraph, "Sibling")
+    let document = Document.create([parent, sibling]) orelse { return assert_msg(false, "invalid descendant fixture") }
+
+    let markdown = export_markdown(document)
+    assert_eq(markdown, "Parent\n\n\\- Child\n\n```keel\nleaf\n```\n\n## Section\n\nHeading child\n\n" ++
+        "> #### Quoted heading\n>\n> Quoted descendant\n\nSibling\n")
+    assert_eq(export_markdown(import_markdown(markdown)), markdown)
+}
+
 fn main() {
     markdown_round_trip()
     markdown_recovery()
@@ -161,4 +184,5 @@ fn main() {
     markdown_escaping()
     markdown_linked_code()
     markdown_inline_math()
+    markdown_descendants()
 }

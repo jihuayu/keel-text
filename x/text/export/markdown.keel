@@ -428,10 +428,19 @@ fn render_markdown_children(block: Block) -> String {
     let mut index = 0
     while index < block.child_count() {
         let child = block.child(index) orelse { break }
-        parts.push(render_markdown_block(child))
+        let rendered = render_markdown_block(child)
+        if rendered != "" { parts.push(rendered) }
         index += 1
     }
     return join_text(parts, "\n\n")
+}
+
+fn render_markdown_body_and_children(block: Block, body: String) -> String {
+    if block.child_count() == 0 { return body }
+    let children = render_markdown_children(block)
+    if body == "" { return children }
+    if children == "" { return body }
+    return body ++ "\n\n" ++ children
 }
 
 fn prefix_lines(text: String, prefix: String, empty_prefix: String) -> String {
@@ -498,7 +507,7 @@ fn render_markdown_block(block: Block) -> String {
     let kind = block.kind()
     return match kind {
         BlockKind.Heading(level) =>
-            repeat("#", level) ++ " " ++ render_markdown_inline(inline, false),
+            render_markdown_body_and_children(block, repeat("#", level) ++ " " ++ render_markdown_inline(inline, false)),
         BlockKind.CodeFence(language) => {
             let text = inline.text()
             let tilde = longest_run(language, 96) > 0
@@ -522,9 +531,7 @@ fn render_markdown_block(block: Block) -> String {
             marker ++ "\n" ++ if text == "" { marker } else { text ++ "\n" ++ marker }
         },
         BlockKind.Quote => {
-            let children = render_markdown_children(block)
-            let body = render_markdown_inline(inline, false)
-            let contents = if body == "" { children } else if children == "" { body } else { body ++ "\n\n" ++ children }
+            let contents = render_markdown_body_and_children(block, render_markdown_inline(inline, false))
             prefix_lines(contents, "> ", ">")
         },
         BlockKind.Callout => {
@@ -548,7 +555,7 @@ fn render_markdown_block(block: Block) -> String {
             let rendered = render_markdown_inline(inline, false)
             let marker = at_byte(rendered, 0)
             // Prevent plain, block-leading punctuation from becoming markup.
-            if marker == 62 || ((marker == 45 || marker == 43) &&
+            let body = if marker == 62 || ((marker == 45 || marker == 43) &&
                 (list_marker(rendered) != None || is_thematic_break(rendered))) {
                 "\\" ++ rendered
             } else if ascii_digit(marker) && list_marker(rendered) != None {
@@ -556,6 +563,9 @@ fn render_markdown_block(block: Block) -> String {
                 while ascii_digit(at_byte(rendered, end)) { end += 1 }
                 raw_slice(rendered, 0, end) ++ "\\" ++ raw_slice(rendered, end, rendered.len)
             } else { rendered }
+            // Markdown paragraphs and headings serialize children as following
+            // blocks within their enclosing quote, list item, or document.
+            render_markdown_body_and_children(block, body)
         },
     }
 }
