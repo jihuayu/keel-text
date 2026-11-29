@@ -1,0 +1,143 @@
+//! TeX control words and Typst-style symbol names.
+
+package x.text.math
+
+fn named_math_symbol(name: String) -> String {
+    if name == "alpha" { return "α" }
+    if name == "beta" { return "β" }
+    if name == "gamma" { return "γ" }
+    if name == "delta" { return "δ" }
+    if name == "epsilon" { return "ε" }
+    if name == "varepsilon" { return "ϵ" }
+    if name == "zeta" { return "ζ" }
+    if name == "eta" { return "η" }
+    if name == "theta" { return "θ" }
+    if name == "vartheta" { return "ϑ" }
+    if name == "iota" { return "ι" }
+    if name == "kappa" { return "κ" }
+    if name == "lambda" { return "λ" }
+    if name == "mu" { return "μ" }
+    if name == "nu" { return "ν" }
+    if name == "xi" { return "ξ" }
+    if name == "omicron" { return "ο" }
+    if name == "pi" { return "π" }
+    if name == "varpi" { return "ϖ" }
+    if name == "rho" { return "ρ" }
+    if name == "varrho" { return "ϱ" }
+    if name == "sigma" { return "σ" }
+    if name == "varsigma" { return "ς" }
+    if name == "tau" { return "τ" }
+    if name == "upsilon" { return "υ" }
+    if name == "phi" { return "ϕ" }
+    if name == "varphi" { return "φ" }
+    if name == "chi" { return "χ" }
+    if name == "psi" { return "ψ" }
+    if name == "omega" { return "ω" }
+    if name == "Gamma" { return "Γ" }
+    if name == "Delta" { return "Δ" }
+    if name == "Theta" { return "Θ" }
+    if name == "Lambda" { return "Λ" }
+    if name == "Xi" { return "Ξ" }
+    if name == "Pi" { return "Π" }
+    if name == "Sigma" { return "Σ" }
+    if name == "Upsilon" { return "Υ" }
+    if name == "Phi" { return "Φ" }
+    if name == "Psi" { return "Ψ" }
+    if name == "Omega" { return "Ω" }
+    if name == "sum" { return "∑" }
+    if name == "prod" { return "∏" }
+    if name == "coprod" { return "∐" }
+    if name == "int" { return "∫" }
+    if name == "iint" { return "∬" }
+    if name == "iiint" { return "∭" }
+    if name == "oint" { return "∮" }
+    if name == "bigcup" { return "⋃" }
+    if name == "bigcap" { return "⋂" }
+    if name == "partial" { return "∂" }
+    if name == "nabla" { return "∇" }
+    if name == "infinity" { return "∞" }
+    if name == "infty" { return "∞" }
+    if name == "oo" { return "∞" }
+    if name == "times" { return "×" }
+    if name == "cdot" { return "⋅" }
+    if name == "dot" { return "⋅" }
+    if name == "div" { return "÷" }
+    if name == "pm" { return "±" }
+    if name == "mp" { return "∓" }
+    if name == "le" { return "≤" }
+    if name == "leq" { return "≤" }
+    if name == "ge" { return "≥" }
+    if name == "geq" { return "≥" }
+    if name == "ne" { return "≠" }
+    if name == "neq" { return "≠" }
+    if name == "approx" { return "≈" }
+    if name == "sim" { return "∼" }
+    if name == "equiv" { return "≡" }
+    if name == "in" { return "∈" }
+    if name == "notin" { return "∉" }
+    if name == "subset" { return "⊂" }
+    if name == "subseteq" { return "⊆" }
+    if name == "supset" { return "⊃" }
+    if name == "supseteq" { return "⊇" }
+    if name == "cup" { return "∪" }
+    if name == "cap" { return "∩" }
+    if name == "land" { return "∧" }
+    if name == "lor" { return "∨" }
+    if name == "forall" { return "∀" }
+    if name == "exists" { return "∃" }
+    if name == "to" { return "→" }
+    if name == "rightarrow" { return "→" }
+    if name == "leftarrow" { return "←" }
+    if name == "leftrightarrow" { return "↔" }
+    if name == "Rightarrow" { return "⇒" }
+    if name == "Leftarrow" { return "⇐" }
+    if name == "Leftrightarrow" { return "⇔" }
+    if name == "mapsto" { return "↦" }
+    if name == "ldots" { return "…" }
+    if name == "cdots" { return "⋯" }
+    if name == "dots" { return "…" }
+    if name == "sin" { return "sin" }
+    if name == "cos" { return "cos" }
+    if name == "tan" { return "tan" }
+    if name == "log" { return "log" }
+    if name == "ln" { return "ln" }
+    if name == "exp" { return "exp" }
+    if name == "lim" { return "lim" }
+    return ""
+}
+
+fn math_glyph_kind(glyph: String) -> MathNodeKind {
+    if glyph == "∑" || glyph == "∏" || glyph == "∐" || glyph == "∫" || glyph == "∬" ||
+        glyph == "∭" || glyph == "∮" || glyph == "⋃" || glyph == "⋂" || glyph == "lim" {
+        return MathNodeKind.LargeOperator
+    }
+    if glyph == "+" || glyph == "-" || glyph == "−" || glyph == "±" || glyph == "∓" ||
+        glyph == "×" || glyph == "⋅" || glyph == "÷" || glyph == "*" || glyph == "=" ||
+        glyph == "<" || glyph == ">" || glyph == "≤" || glyph == "≥" || glyph == "≠" ||
+        glyph == "≈" || glyph == "∼" || glyph == "≅" || glyph == "≡" || glyph == "≔" ||
+        glyph == "≪" || glyph == "≫" || glyph == "∈" || glyph == "∉" || glyph == "⊂" ||
+        glyph == "⊆" || glyph == "⊃" || glyph == "⊇" || glyph == "∪" || glyph == "∩" ||
+        glyph == "∧" || glyph == "∨" || glyph == "→" || glyph == "←" || glyph == "↔" ||
+        glyph == "⇒" || glyph == "⇐" || glyph == "⇔" || glyph == "↦" {
+        return MathNodeKind.Operator
+    }
+    return MathNodeKind.Glyph
+}
+
+fn math_delimiter_symbol(spelling: String) -> String {
+    if spelling == "(" || spelling == ")" || spelling == "[" || spelling == "]" || spelling == "{" || spelling == "}" || spelling == "|" || spelling == "/" || spelling == "." { return spelling }
+    if spelling == "lbrace" { return "{" }
+    if spelling == "rbrace" { return "}" }
+    if spelling == "lbrack" { return "[" }
+    if spelling == "rbrack" { return "]" }
+    if spelling == "langle" || spelling == "⟨" { return "⟨" }
+    if spelling == "rangle" || spelling == "⟩" { return "⟩" }
+    if spelling == "lfloor" || spelling == "⌊" { return "⌊" }
+    if spelling == "rfloor" || spelling == "⌋" { return "⌋" }
+    if spelling == "lceil" || spelling == "⌈" { return "⌈" }
+    if spelling == "rceil" || spelling == "⌉" { return "⌉" }
+    if spelling == "vert" || spelling == "lvert" || spelling == "rvert" { return "|" }
+    if spelling == "Vert" || spelling == "lVert" || spelling == "rVert" || spelling == "‖" { return "‖" }
+    if spelling == "backslash" { return "\\" }
+    return ""
+}

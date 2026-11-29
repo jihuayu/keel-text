@@ -1,3 +1,148 @@
-//! Pure-Keel math expression parser and OpenType MATH box layout.
+//! Pure-Keel math parsing and layout.
 
 package x.text.math
+
+import std.collections.{Vec}
+import parser
+import symbols
+
+pub enum MathDialect {
+    TeX,
+    Typst,
+}
+
+pub enum MathMode {
+    Inline,
+    Display,
+}
+
+// Half-open UTF-8 byte offsets in the original input, including any fences.
+pub struct MathSpan {
+    pub start: i64,
+    pub end: i64,
+}
+
+pub enum MathDiagnosticKind {
+    MissingToken,
+    MissingArgument,
+    UnexpectedToken,
+    UnknownCommand,
+    UnknownEnvironment,
+    MismatchedEnvironment,
+    DuplicateScript,
+    NestingLimit,
+}
+
+pub struct MathDiagnostic {
+    pub kind: MathDiagnosticKind,
+    pub span: MathSpan,
+    pub message: String,
+}
+
+pub enum MathNodeKind {
+    Empty,
+    Hole,
+    Glyph,
+    Operator,
+    LargeOperator,
+    Sequence,
+    Group,
+    Fraction,
+    Radical,
+    Scripts,
+    Delimited,
+    Matrix,
+    MatrixRow,
+}
+
+// Children in order: fraction (numerator, denominator), radical (body,
+// degree), scripts (base, subscript, superscript), delimiters and groups
+// (body), matrix (rows), row (cells). Empty marks an omitted optional slot.
+// Hole marks a required slot that was missing or a token skipped in recovery.
+pub struct MathNode {
+    node_kind: MathNodeKind,
+    source_span: MathSpan,
+    glyph_text: String,
+    open_delimiter: String,
+    close_delimiter: String,
+    nodes: Option[Vec[MathNode]],
+    tree_height: i64,
+}
+
+impl MathNode {
+    pub fn kind(self) -> MathNodeKind { return self.node_kind }
+    pub fn span(self) -> MathSpan { return self.source_span }
+    pub fn text(self) -> String { return self.glyph_text }
+    pub fn left_delimiter(self) -> String { return self.open_delimiter }
+    pub fn right_delimiter(self) -> String { return self.close_delimiter }
+    pub fn child_count(self) -> i64 {
+        if let Some(children) = self.nodes { return children.len() }
+        return 0
+    }
+    pub fn child(self, index: i64) -> Option[MathNode] {
+        if let Some(children) = self.nodes { return children.get(index) }
+        return None
+    }
+}
+
+pub struct MathParse {
+    pub root: MathNode,
+    pub mode: MathMode,
+    diagnostic_list: Vec[MathDiagnostic],
+}
+
+impl MathParse {
+    pub fn diagnostic_count(self) -> i64 { return self.diagnostic_list.len() }
+    pub fn diagnostic(self, index: i64) -> Option[MathDiagnostic] {
+        return self.diagnostic_list.get(index)
+    }
+}
+
+// Infer the notation from TeX control sequences. Bare input defaults to
+// inline Typst-style math. Use parse_math_as for explicit notation.
+pub fn parse_math(source: String) -> MathParse {
+    return parse_math_as(source, infer_math_dialect(source))
+}
+
+// Parse one expression, with optional $ or $$ fences. The root span covers
+// the expression inside the fences. Diagnostics refer to the original source.
+pub fn parse_math_as(source: String, dialect: MathDialect) -> MathParse {
+    return parse_math_source(source, dialect)
+}
+
+fn math_span(start: i64, end: i64) -> MathSpan {
+    return MathSpan { start: start, end: end }
+}
+
+fn math_leaf(kind: MathNodeKind, span: MathSpan, glyph: String) -> MathNode {
+    return MathNode {
+        node_kind: kind, source_span: span, glyph_text: glyph,
+        open_delimiter: "", close_delimiter: "", nodes: None, tree_height: 0,
+    }
+}
+
+fn math_branch(kind: MathNodeKind, span: MathSpan, children: Vec[MathNode]) -> MathNode {
+    let mut node = math_leaf(kind, span, "")
+    node.nodes = Some(children)
+    let mut index = 0
+    while index < children.len() {
+        if let Some(child) = children.get(index) {
+            if node.tree_height <= child.tree_height { node.tree_height = child.tree_height + 1 }
+        }
+        index += 1
+    }
+    return node
+}
+
+fn math_children(kind: MathNodeKind, span: MathSpan, children: []MathNode) -> MathNode {
+    let nodes = Vec[MathNode].with_capacity(children.len)
+    for child in children { nodes.push(child) }
+    return math_branch(kind, span, nodes)
+}
+
+fn math_delimited(span: MathSpan, body: MathNode, left: String, right: String) -> MathNode {
+    let mut node = math_children(MathNodeKind.Delimited, span, [body])
+    node.open_delimiter = left
+    node.close_delimiter = right
+    return node
+}
