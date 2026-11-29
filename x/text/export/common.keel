@@ -229,11 +229,15 @@ fn with_children(block: Block, children: Vec[Block]) -> Block {
     return block.with_children(input.view())
 }
 
-fn cell_inline(table: Block, columns: i64, row: i64, column: i64) -> InlineContent {
+fn table_cell(table: Block, columns: i64, row: i64, column: i64) -> Option[Block] {
     // Bound the multiplication using the actual child count.
     let count = table.child_count()
-    if column >= count || row > (count - 1 - column) / columns { return InlineContent.empty() }
-    let cell = table.child(row * columns + column) orelse { return InlineContent.empty() }
+    if columns <= 0 || column >= count || row > (count - 1 - column) / columns { return None }
+    return table.child(row * columns + column)
+}
+
+fn cell_inline(table: Block, columns: i64, row: i64, column: i64) -> InlineContent {
+    let cell = table_cell(table, columns, row, column) orelse { return InlineContent.empty() }
     return cell.inline()
 }
 
