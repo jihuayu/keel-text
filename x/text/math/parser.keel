@@ -16,6 +16,7 @@ struct MathParser {
     lexer: MathLexer,
     current: MathToken,
     diagnostics: Vec[MathDiagnostic],
+    environments: Vec[String],
     previous_end: i64,
 }
 
@@ -27,8 +28,9 @@ fn parse_math_source(source: String, dialect: MathDialect) -> MathParse {
     let first = lexer.next()
     let mut parser = MathParser {
         lexer: lexer, current: first, diagnostics: Vec[MathDiagnostic].create(),
-        previous_end: first.span.start,
+        environments: Vec[String].create(), previous_end: first.span.start,
     }
+    defer parser.environments.destroy()
     let mut fence = MathTokenKind.End
     let mut mode = MathMode.Inline
     if first.kind == MathTokenKind.InlineFence || first.kind == MathTokenKind.DisplayFence {
@@ -340,7 +342,40 @@ impl MathParser {
         return self.lexer.slice(start, end)
     }
 
+    fn peek_environment_name(self) -> String {
+        let mut lexer = self.lexer
+        let open = lexer.next()
+        if open.kind != MathTokenKind.LeftBrace { return "" }
+        let first = lexer.next()
+        if first.kind != MathTokenKind.Glyph && first.kind != MathTokenKind.Word { return "" }
+        let start = first.span.start
+        let mut end = first.span.end
+        let mut current = lexer.next()
+        while current.kind == MathTokenKind.Glyph || current.kind == MathTokenKind.Word {
+            end = current.span.end
+            current = lexer.next()
+        }
+        if current.kind != MathTokenKind.RightBrace { return "" }
+        return lexer.slice(start, end)
+    }
+
+    fn environment_is_ancestor(self, name: String) -> bool {
+        let count = self.environments.len()
+        let mut index = 0
+        while index + 1 < count {
+            if let Some(open) = self.environments.get(index) {
+                if open == name { return true }
+            }
+            index += 1
+        }
+        return false
+    }
+
     fn matrix(mut self, depth: i64, start: i64, name: String, typst: bool) -> MathNode {
+        if !typst { self.environments.push(name) }
+        defer {
+            if !typst { let _ = self.environments.pop() }
+        }
         let region = if typst { MathRegion.TypstCell } else { MathRegion.Nested }
         let close = if typst { MathTokenKind.RightParen } else { MathTokenKind.End }
         let column = if typst { MathTokenKind.Comma } else { MathTokenKind.Column }
@@ -367,12 +402,18 @@ impl MathParser {
         if typst {
             end = self.take(close, ")")
         } else if self.command_is("end") {
-            let end_start = self.advance().span.start
-            let actual = self.environment_name()
-            end = self.previous_end
-            if actual != "" && actual != name {
-                self.report(MathDiagnosticKind.MismatchedEnvironment, math_span(end_start, end),
+            let closing = self.peek_environment_name()
+            if closing != "" && closing != name && self.environment_is_ancestor(closing) {
+                self.report(MathDiagnosticKind.MissingToken, self.insertion(),
                     "expected \\end{" ++ name ++ "}")
+            } else {
+                let end_start = self.advance().span.start
+                let actual = self.environment_name()
+                end = self.previous_end
+                if actual != "" && actual != name {
+                    self.report(MathDiagnosticKind.MismatchedEnvironment, math_span(end_start, end),
+                        "expected \\end{" ++ name ++ "}")
+                }
             }
         } else {
             self.report(MathDiagnosticKind.MissingToken, self.insertion(), "expected \\end{" ++ name ++ "}")

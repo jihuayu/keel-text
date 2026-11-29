@@ -29,6 +29,7 @@ test "Tall delimiters assemble curved pieces and extenders around the axis" { ch
 test "Font metrics control rule placement, run width and script correction" { check_font_metrics() }
 test "Scoped parse and layout reclaim arena storage across cycles" { check_allocation_scope() }
 test "Malformed UTF-8 is diagnosed and never reaches glyph measurement" { check_malformed_utf8() }
+test "Unclosed inner TeX matrix leaves the parent closing token" { check_nested_unclosed_matrix() }
 
 fn main() {
     check_tex()
@@ -45,6 +46,7 @@ fn main() {
     check_font_metrics()
     check_allocation_scope()
     check_malformed_utf8()
+    check_nested_unclosed_matrix()
 }
 
 fn child(parent: MathNode, index: i64, kind: MathNodeKind) -> MathNode {
@@ -545,6 +547,31 @@ fn check_malformed_utf8() {
         checked_measure, arena)
     assert_eq(layout.op_count(), 2)
     assert_box_bounds(layout)
+}
+
+fn check_nested_unclosed_matrix() {
+    let arena = ArenaMgr.create(TEST_ARENA_BUDGET)
+    defer arena.destroy()
+    let source = "$$\\begin{pmatrix}\\begin{matrix}a\\end{pmatrix}+b$$"
+    let parsed = parse_math(source, arena)
+    let missing_at = byte_len("$$\\begin{pmatrix}\\begin{matrix}a")
+    assert_eq(parsed.diagnostic_count(), 1)
+    assert_msg(has_diagnostic(parsed, MathDiagnosticKind.MissingToken, missing_at, missing_at),
+        "inner matrix reports its own missing closing token")
+
+    assert_eq(parsed.root.kind(), MathNodeKind.Sequence)
+    let delimited = child(parsed.root, 0, MathNodeKind.Delimited)
+    assert_eq(delimited.left_delimiter(), "(")
+    assert_eq(delimited.right_delimiter(), ")")
+    let matrix = child(delimited, 0, MathNodeKind.Matrix)
+    let row = child(matrix, 0, MathNodeKind.MatrixRow)
+    let inner = child(row, 0, MathNodeKind.Matrix)
+    assert_eq(child(child(inner, 0, MathNodeKind.MatrixRow), 0, MathNodeKind.Glyph).text(), "a")
+    assert_eq(child(parsed.root, 2, MathNodeKind.Glyph).text(), "b")
+
+    let complete = parse_math("$$\\begin{pmatrix}\\begin{matrix}a\\end{matrix}\\end{pmatrix}$$", arena)
+    assert_eq(complete.diagnostic_count(), 0)
+    assert_eq(complete.root.right_delimiter(), ")")
 }
 
 fn assert_point(layout: MathLayout, x: f64, y: f64) {
