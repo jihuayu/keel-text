@@ -157,3 +157,26 @@ test "SetBlockKind rejects mismatched populated table dimensions" {
     assert_eq(some(resized.document.block(id)).kind(), BlockKind.Table(2, 2))
     assert_eq(some(some(resized.document.block(id)).child(3)).inline().text(), "ok")
 }
+
+test "set_block_kind_rejects_invalid_table_dimensions" {
+    let id = NodeId.create(9)
+    let table = some(paragraph(9, "").with_kind(BlockKind.Table(1, 1))).with_children([
+        paragraph(1, "a"),
+    ])
+    let doc = some(Document.create([table]))
+    let negative = Transaction.create([
+        TxStep.SetBlockKind(id, BlockKind.Table(-9223372036854775807 - 1, -1)),
+    ], UndoSource.Human, 0)
+    match preview(doc, negative) {
+        Err(EngineErr.InvalidStructure(block)) => assert_msg(block.equals(id), "reject negative dimensions"),
+        _ => { assert_msg(false, "negative table dimensions must be rejected") },
+    }
+
+    let overflow = Transaction.create([
+        TxStep.SetBlockKind(id, BlockKind.Table(9223372036854775807, 2)),
+    ], UndoSource.Human, 0)
+    match preview(doc, overflow) {
+        Err(EngineErr.InvalidStructure(block)) => assert_msg(block.equals(id), "reject overflowing dimensions"),
+        _ => { assert_msg(false, "overflowing table dimensions must be rejected") },
+    }
+}

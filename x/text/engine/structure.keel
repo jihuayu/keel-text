@@ -268,6 +268,7 @@ fn set_block_kind(frame: EditFrame, id: NodeId, kind: BlockKind) -> Result[StepO
 fn table_shape_fits(kind: BlockKind, children: i64) -> bool {
     return match kind {
         BlockKind.Table(rows, cols) => {
+            if rows < 0 || cols < 0 { return false }
             if cols != 0 && rows > 9223372036854775807 / cols { return false }
             rows * cols == children
         },
