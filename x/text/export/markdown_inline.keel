@@ -377,7 +377,11 @@ fn crosses_link_start(text: String, start: i64, end: i64) -> bool {
             offset += 2
             continue
         }
-        if byte == 91 { return true }
+        if byte == 91 {
+            if let Some(resource) = markdown_resource(text, offset) {
+                if resource.end > end { return true }
+            }
+        }
         offset += 1
     }
     return false
