@@ -456,7 +456,7 @@ impl InlineScan {
                 continue
             }
             if open == 91 && byte == 36 {
-                if self.opaque_start >= 0 && offset == self.opaque_start {
+                if self.opaque_start >= 0 && offset >= self.opaque_start && offset <= self.opaque_end + 1 {
                     offset = self.opaque_end + 1
                     continue
                 }
