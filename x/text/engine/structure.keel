@@ -254,12 +254,25 @@ fn outdent_block(frame: EditFrame, id: NodeId) -> Result[StepOutcome, EngineErr]
 
 fn set_block_kind(frame: EditFrame, id: NodeId, kind: BlockKind) -> Result[StepOutcome, EngineErr] {
     let block = try get_block(frame.document, id)
+    if block.child_count() > 0 && !table_shape_fits(kind, block.child_count()) {
+        return Err(EngineErr.InvalidStructure(id))
+    }
     let replacement = block.with_kind(kind) orelse { return Err(EngineErr.InvalidStructure(id)) }
     let mut selection = frame.selection
     if let Some(Selection.CellGrid(table, r0, c0, r1, c1)) = selection {
         if table.equals(id) && !grid_fits(kind, r0, c0, r1, c1) { selection = None }
     }
     return replace_block(frame, block, replacement, selection)
+}
+
+fn table_shape_fits(kind: BlockKind, children: i64) -> bool {
+    return match kind {
+        BlockKind.Table(rows, cols) => {
+            if cols != 0 && rows > 9223372036854775807 / cols { return false }
+            rows * cols == children
+        },
+        _ => true,
+    }
 }
 
 fn grid_fits(kind: BlockKind, r0: i64, c0: i64, r1: i64, c1: i64) -> bool {

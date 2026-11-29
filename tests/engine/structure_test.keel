@@ -119,3 +119,41 @@ test "duplicate cell IDs and direct cell reparenting are rejected" {
     }
     assert_eq(some(doc.block(id)).child_count(), 1)
 }
+
+test "SetBlockKind rejects mismatched populated table dimensions" {
+    let id = NodeId.create(9)
+    let table = some(paragraph(9, "").with_kind(BlockKind.Table(1, 2))).with_children([
+        paragraph(1, "a"), paragraph(2, "b"),
+    ])
+    let doc = some(Document.create([table]))
+    let selection = Some(Selection.CellGrid(id, 0, 1, 0, 1))
+    let resize = Transaction.create([
+        TxStep.SetBlockKind(id, BlockKind.Table(2, 2)),
+    ], UndoSource.Human, 0)
+    match preview_with_selection(doc, selection, resize) {
+        Err(EngineErr.InvalidStructure(block)) => assert_msg(block.equals(id), "reject the table"),
+        _ => { assert_msg(false, "populated table dimensions must match child cells") },
+    }
+
+    let empty = some(Document.create([some(paragraph(9, "").with_kind(BlockKind.Table(0, 0)))]))
+    let materialize = Transaction.create([
+        TxStep.SetBlockKind(id, BlockKind.Table(1, 2)),
+        TxStep.EditTable(id, TableEdit.SetCells(BlockList.create([
+            paragraph(3, "c"), paragraph(4, "d"),
+        ]))),
+    ], UndoSource.Human, 0)
+    let created = success(preview(empty, materialize))
+    assert_eq(some(created.document.block(id)).kind(), BlockKind.Table(1, 2))
+    assert_eq(some(created.document.block(id)).child_count(), 2)
+
+    let populate = Transaction.create([
+        TxStep.EditTable(id, TableEdit.InsertRow(1, BlockList.create([
+            paragraph(5, "e"), paragraph(6, "f"),
+        ]))),
+        TxStep.SetBlockKind(id, BlockKind.Table(2, 2)),
+        TxStep.EditTable(id, TableEdit.SetCell(1, 1, plain("ok"))),
+    ], UndoSource.Human, 0)
+    let resized = success(preview(doc, populate))
+    assert_eq(some(resized.document.block(id)).kind(), BlockKind.Table(2, 2))
+    assert_eq(some(some(resized.document.block(id)).child(3)).inline().text(), "ok")
+}
