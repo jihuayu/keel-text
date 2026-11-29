@@ -3,7 +3,7 @@
 package tests.doc
 
 import x.text.doc.{
-    InlineContent, InlineSpan, Mark, MarkInterner, MarkSet, NodeId, NodeIdAllocator,
+    Block, BlockKind, Document, InlineContent, InlineSpan, Mark, MarkInterner, MarkSet, NodeId, NodeIdAllocator,
     stable_hash_string, utf8_to_utf16_offset, utf16_to_utf8_offset,
 }
 
@@ -214,4 +214,124 @@ test "normalization and hashing preserve embedded NULs" {
     assert_eq(text.utf16_len(), 3)
     assert_msg(text.equals(InlineContent.plain("a\0b")), "NUL survives normalization")
     assert_msg(stable_hash_string("a\0b") != stable_hash_string("a"), "hash covers all bytes")
+}
+
+fn text_block(id: u64, kind: BlockKind, text: String) -> Block {
+    return Block.leaf(NodeId.create(id), kind, InlineContent.plain(text))
+}
+
+test "all block kinds retain payloads and canonical hashes" {
+    let kinds = [
+        BlockKind.Paragraph, BlockKind.Heading(6), BlockKind.CodeFence("keel"),
+        BlockKind.MathBlock, BlockKind.Quote, BlockKind.BulletList, BlockKind.OrderedList,
+        BlockKind.TaskList, BlockKind.ThematicBreak, BlockKind.Table(2, 3),
+        BlockKind.Figure("chart.svg", "Data"), BlockKind.Callout,
+    ]
+    let mut allocator = NodeIdAllocator.create()
+    for kind in kinds {
+        let id = allocator.allocate()
+        let first = text_block(id.raw, kind, "text")
+        let second = text_block(id.raw, kind, "te" ++ "xt")
+        assert_msg(first.kind() == kind, "preserves the kind payload")
+        assert_msg(first.equals(second), "equal independent blocks")
+        assert_eq(first.hash(), second.hash())
+    }
+    let heading = text_block(1, BlockKind.Heading(1), "text")
+    let deeper = text_block(1, BlockKind.Heading(2), "text")
+    assert_msg(heading.hash() != deeper.hash(), "heading level changes the hash")
+    assert_msg(!heading.equals(deeper), "heading level is structural")
+    if let Some(_) = heading.with_kind(BlockKind.Heading(0)) {
+        assert_msg(false, "heading level zero is invalid")
+    }
+    if let Some(_) = heading.with_kind(BlockKind.Heading(7)) {
+        assert_msg(false, "heading level seven is invalid")
+    }
+    if let Some(_) = heading.with_kind(BlockKind.Table(-1, 2)) {
+        assert_msg(false, "negative table dimensions are invalid")
+    }
+    if let Some(_) = Block.create(NodeId.nil(), BlockKind.Paragraph, InlineContent.empty(), []) {
+        assert_msg(false, "nil is reserved")
+    }
+}
+
+test "document edits preserve previous snapshots and update ancestor hashes" {
+    let leaf = text_block(8, BlockKind.Paragraph, "before")
+    let side = text_block(3, BlockKind.CodeFence("keel"), "side")
+    let tail = text_block(2, BlockKind.ThematicBreak, "")
+    let parent = text_block(6, BlockKind.Quote, "").with_children([leaf, side])
+    let root = text_block(10, BlockKind.Callout, "").with_children([parent])
+    let original = Document.create([root, tail]) orelse { assert_msg(false, "create document") return }
+    let edit = leaf.with_inline(InlineContent.plain("after"))
+    let updated = original.replace_block(edit) orelse { assert_msg(false, "replace a nested block") return }
+    let old_leaf = original.block(leaf.id()) orelse { assert_msg(false, "find original block") return }
+    let new_leaf = updated.block(leaf.id()) orelse { assert_msg(false, "find edited block") return }
+    let new_root = updated.root(0) orelse { assert_msg(false, "updated root") return }
+    let new_parent = new_root.child(0) orelse { assert_msg(false, "updated parent") return }
+    let from_tree = new_parent.child(0) orelse { assert_msg(false, "updated tree leaf") return }
+    let unchanged = new_parent.child(1) orelse { assert_msg(false, "unchanged sibling") return }
+
+    assert_eq(old_leaf.inline().text(), "before")
+    assert_eq(new_leaf.inline().text(), "after")
+    assert_msg(new_leaf.id().equals(leaf.id()), "preserves identity")
+    assert_msg(new_leaf.equals(from_tree), "root and index agree")
+    assert_msg(unchanged.equals(side), "sibling is preserved")
+    assert_eq(new_parent.local_hash(), parent.local_hash())
+    assert_msg(new_parent.hash() != parent.hash(), "ancestor hash covers descendants")
+    assert_msg(original.hash() != updated.hash(), "document hash changes")
+    assert_msg(!original.equals(updated), "document equality detects the leaf change")
+    assert_eq((updated.parent_id(leaf.id()) orelse NodeId.nil()).raw, parent.id().raw)
+    assert_msg((updated.parent_id(root.id()) orelse root.id()).is_nil(), "nil parent for roots")
+
+    let rebuilt = Document.create([root.with_children([parent.with_children([edit, side])]), tail])
+        orelse { assert_msg(false, "rebuild equivalent tree") return }
+    assert_msg(rebuilt.equals(updated), "editing and rebuilding yield the same structure")
+    assert_eq(rebuilt.hash(), updated.hash())
+    let reverted = updated.replace_block(leaf) orelse { assert_msg(false, "restore old leaf") return }
+    assert_msg(reverted.equals(original), "restoring contents restores the document")
+}
+
+test "document identity validation and tree edits are atomic" {
+    let leaf = text_block(4, BlockKind.Paragraph, "child")
+    let keep = text_block(2, BlockKind.Heading(2), "keep")
+    let left = text_block(1, BlockKind.BulletList, "").with_children([leaf])
+    let right = text_block(3, BlockKind.OrderedList, "")
+    let root = text_block(5, BlockKind.TaskList, "").with_children([left, right])
+    let doc = Document.create([root, keep]) orelse { assert_msg(false, "create document") return }
+    if let Some(_) = Document.create([root, leaf]) {
+        assert_msg(false, "reject an ID repeated across depths")
+    }
+    if let Some(_) = doc.replace_block(root.with_children([keep])) {
+        assert_msg(false, "reject a child ID already used outside the edit")
+    }
+    if let Some(_) = doc.replace_block(root.with_children([leaf, leaf])) {
+        assert_msg(false, "reject duplicate new siblings")
+    }
+    let moved = root.with_children([left.with_children([]), right.with_children([leaf])])
+    let updated = doc.replace_block(moved) orelse { assert_msg(false, "move a child between parents") return }
+    assert_eq((doc.parent_id(leaf.id()) orelse NodeId.nil()).raw, left.id().raw)
+    assert_eq((updated.parent_id(leaf.id()) orelse NodeId.nil()).raw, right.id().raw)
+
+    let extra = text_block(8, BlockKind.MathBlock, "x")
+    let added = updated.insert_root(1, extra) orelse { assert_msg(false, "insert root") return }
+    let reordered = added.move_root(1, 0) orelse { assert_msg(false, "move root") return }
+    assert_eq(added.root_count(), 3)
+    assert_eq((reordered.root(0) orelse root).id().raw, extra.id().raw)
+    assert_msg(reordered.hash() != added.hash(), "root order participates in hashing")
+    let removed = reordered.remove_root(0) orelse { assert_msg(false, "remove root") return }
+    assert_msg(removed.equals(updated), "root order and content return to the original")
+    if let Some(_) = removed.block(extra.id()) { assert_msg(false, "removed ID leaves the index") }
+    let only_keep = removed.remove_root(0) orelse { assert_msg(false, "remove subtree") return }
+    if let Some(_) = only_keep.block(leaf.id()) { assert_msg(false, "subtree IDs leave the index") }
+}
+
+test "the block index preserves high-bit IDs and canonical hashes on removal" {
+    let high = (1 as u64) << 63
+    let a = text_block(1, BlockKind.Paragraph, "low")
+    let b = text_block(high | 1, BlockKind.Paragraph, "high")
+    let doc = Document.create([a, b]) orelse { assert_msg(false, "index distant IDs") return }
+    assert_msg((doc.block(b.id()) orelse a).equals(b), "the last ID bit is indexed")
+    let remaining = doc.remove_root(1) orelse { assert_msg(false, "remove high ID") return }
+    let rebuilt = Document.create([a]) orelse { assert_msg(false, "rebuild single root") return }
+    assert_msg(remaining.equals(rebuilt), "index compression keeps one canonical structure")
+    assert_eq(remaining.hash(), rebuilt.hash())
 }

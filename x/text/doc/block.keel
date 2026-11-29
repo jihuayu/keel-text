@@ -1,0 +1,185 @@
+//! Immutable block nodes and their structural hashes.
+
+package x.text.doc
+
+import std.collections.{Vec}
+
+pub enum BlockKind {
+    Paragraph,
+    Heading(i64),
+    CodeFence(String),
+    MathBlock,
+    Quote,
+    BulletList,
+    OrderedList,
+    TaskList,
+    ThematicBreak,
+    Table(i64, i64),
+    Figure(String, String),
+    Callout,
+}
+
+impl BlockKind {
+    pub fn is_valid(self) -> bool {
+        return match self {
+            BlockKind.Heading(level) => level >= 1 && level <= 6,
+            BlockKind.Table(rows, cols) => rows >= 0 && cols >= 0,
+            _ => true,
+        }
+    }
+
+    pub fn hash(self) -> u64 {
+        return match self {
+            BlockKind.Paragraph => mix_hash(FNV_OFFSET, 1),
+            BlockKind.Heading(level) => mix_hash(mix_hash(FNV_OFFSET, 2), level as u64),
+            BlockKind.CodeFence(lang) => mix_hash(mix_hash(FNV_OFFSET, 3), stable_hash_string(lang)),
+            BlockKind.MathBlock => mix_hash(FNV_OFFSET, 4),
+            BlockKind.Quote => mix_hash(FNV_OFFSET, 5),
+            BlockKind.BulletList => mix_hash(FNV_OFFSET, 6),
+            BlockKind.OrderedList => mix_hash(FNV_OFFSET, 7),
+            BlockKind.TaskList => mix_hash(FNV_OFFSET, 8),
+            BlockKind.ThematicBreak => mix_hash(FNV_OFFSET, 9),
+            BlockKind.Table(rows, cols) =>
+                mix_hash(mix_hash(mix_hash(FNV_OFFSET, 10), rows as u64), cols as u64),
+            BlockKind.Figure(src, caption) =>
+                mix_hash(mix_hash(mix_hash(FNV_OFFSET, 11), stable_hash_string(src)),
+                    stable_hash_string(caption)),
+            BlockKind.Callout => mix_hash(FNV_OFFSET, 12),
+        }
+    }
+}
+
+// Both vectors stay private and immutable after publication. Child IDs and
+// their order hash are shared when only a child's contents change.
+struct BlockChildren {
+    blocks: Vec[Block],
+    ids: Vec[NodeId],
+    order_hash: u64,
+    structural_hash: u64,
+}
+
+impl BlockChildren {
+    fn create(children: []Block) -> BlockChildren {
+        let blocks = Vec[Block].with_capacity(children.len)
+        let ids = Vec[NodeId].with_capacity(children.len)
+        let mut order_hash = mix_hash(FNV_OFFSET, children.len as u64)
+        for child in children {
+            blocks.push(child)
+            ids.push(child.id())
+            order_hash = mix_hash(order_hash, child.id().raw)
+        }
+        return BlockChildren {
+            blocks: blocks, ids: ids, order_hash: order_hash,
+            structural_hash: hash_children(blocks),
+        }
+    }
+
+    fn with_replacement(self, replacement: Block) -> BlockChildren {
+        let next = self.blocks.clone()
+        let mut index = 0
+        while index < next.len() {
+            if self.ids[index].equals(replacement.id()) {
+                next.set(index, replacement)
+                break
+            }
+            index += 1
+        }
+        return BlockChildren {
+            blocks: next, ids: self.ids, order_hash: self.order_hash,
+            structural_hash: hash_children(next),
+        }
+    }
+}
+
+fn hash_children(children: Vec[Block]) -> u64 {
+    let mut hash = mix_hash(FNV_OFFSET, children.len() as u64)
+    for child in children { hash = mix_hash(hash, child.hash()) }
+    return hash
+}
+
+pub struct Block {
+    id: NodeId,
+    kind: BlockKind,
+    inline: InlineContent,
+    children: BlockChildren,
+    payload_hash: u64,
+    structural_hash: u64,
+}
+
+impl Block {
+    pub fn create(id: NodeId, kind: BlockKind, inline: InlineContent, children: []Block) -> Option[Block] {
+        if id.is_nil() || !kind.is_valid() { return None }
+        return Some(Block.build(id, kind, inline, BlockChildren.create(children)))
+    }
+
+    pub fn leaf(id: NodeId, kind: BlockKind, inline: InlineContent) -> Block {
+        assert_msg(!id.is_nil(), "block IDs cannot be nil")
+        assert_msg(kind.is_valid(), "invalid block kind")
+        return Block.build(id, kind, inline, BlockChildren.create([]))
+    }
+
+    fn build(id: NodeId, kind: BlockKind, inline: InlineContent, children: BlockChildren) -> Block {
+        let payload = mix_hash(mix_hash(mix_hash(id.hash(), kind.hash()), inline.hash()), children.order_hash)
+        return Block {
+            id: id, kind: kind, inline: inline, children: children,
+            payload_hash: payload, structural_hash: mix_hash(payload, children.structural_hash),
+        }
+    }
+
+    pub fn id(self) -> NodeId { return self.id }
+    pub fn kind(self) -> BlockKind { return self.kind }
+    pub fn inline(self) -> InlineContent { return self.inline }
+    pub fn child_count(self) -> i64 { return self.children.blocks.len() }
+    pub fn child(self, index: i64) -> Option[Block] { return self.children.blocks.get(index) }
+    pub fn hash(self) -> u64 { return self.structural_hash }
+
+    // Includes child IDs in order. Descendant contents have their own hashes.
+    pub fn local_hash(self) -> u64 { return self.payload_hash }
+
+    fn local_equals(self, other: Block) -> bool {
+        if self.local_hash() != other.local_hash() || !self.id.equals(other.id) ||
+            self.kind != other.kind || !self.inline.equals(other.inline) {
+            return false
+        }
+        return node_id_lists_equal(self.children.ids, other.children.ids)
+    }
+
+    pub fn equals(self, other: Block) -> bool {
+        if self.hash() != other.hash() || !self.local_equals(other) { return false }
+        if self.children.blocks == other.children.blocks { return true }
+        let mut index = 0
+        while index < self.child_count() {
+            if !self.children.blocks[index].equals(other.children.blocks[index]) { return false }
+            index += 1
+        }
+        return true
+    }
+
+    pub fn with_inline(self, inline: InlineContent) -> Block {
+        return Block.build(self.id, self.kind, inline, self.children)
+    }
+
+    pub fn with_kind(self, kind: BlockKind) -> Option[Block] {
+        if !kind.is_valid() { return None }
+        return Some(Block.build(self.id, kind, self.inline, self.children))
+    }
+
+    pub fn with_children(self, children: []Block) -> Block {
+        return Block.build(self.id, self.kind, self.inline, BlockChildren.create(children))
+    }
+
+    fn with_child_replaced(self, replacement: Block) -> Block {
+        return Block.build(self.id, self.kind, self.inline, self.children.with_replacement(replacement))
+    }
+}
+
+fn node_id_lists_equal(left: Vec[NodeId], right: Vec[NodeId]) -> bool {
+    if left == right { return true }
+    if left.len() != right.len() { return false }
+    let mut index = 0
+    while index < left.len() {
+        if !left[index].equals(right[index]) { return false }
+        index += 1
+    }
+    return true
+}

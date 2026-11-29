@@ -152,6 +152,7 @@ impl InlineContent {
         if self.hash() != other.hash() || self.span_count() != other.span_count() {
             return false
         }
+        if self.spans == other.spans { return true }
         let mut index = 0
         while index < self.span_count() {
             if !self.spans[index].equals(other.spans[index]) { return false }

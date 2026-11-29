@@ -4,6 +4,9 @@ package x.text.doc
 
 import std.collections.{Vec}
 import inline
+import block
+import index
+import document
 
 const FNV_OFFSET: u64 = 14695981039346656037
 const FNV_PRIME: u64 = 1099511628211
