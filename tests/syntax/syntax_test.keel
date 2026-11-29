@@ -168,6 +168,23 @@ fn test_typescript() {
     check_token(regex, regex_source, "test", HighlightGroup.Fn)
     assert_msg(regex.out_state.same(initial), "regex template state did not reset")
 
+    for source in ["const s = `${i++ / 2} / suffix`;", "const s = `${i-- / 2} / suffix`;"] {
+        let division = lex_line(Language.TypeScript, source, initial) orelse {
+            assert_msg(false, "lex allocation failed")
+            return
+        }
+        defer division.destroy()
+        check_partition(division, source)
+        assert_msg(division.out_state.same(initial), "postfix division template state did not reset")
+        check_token(division, source, "/", HighlightGroup.Operator)
+        check_token(division, source, "2", HighlightGroup.Number)
+        check_token(division, source, " / suffix`", HighlightGroup.String)
+    }
+
+    for source in ["`${i+++ /[{]/.test(value)}`", "`${i--- /[{]/.test(value)}`"] {
+        check_group(Language.TypeScript, source, "/[{]/", HighlightGroup.String)
+    }
+
     let quote = lex_line(Language.TypeScript, "const path = \"part\\", initial) orelse {
         assert_msg(false, "lex allocation failed")
         return

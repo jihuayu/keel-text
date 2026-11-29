@@ -515,6 +515,12 @@ fn typescript_regex_start(text: LineText, start: i64) -> bool {
     while prev >= 0 && is_space(text.at(prev)) { prev -= 1 }
     if prev < 0 { return true }
     let byte = text.at(prev)
+    if (byte == 43 || byte == 45) && text.at(prev - 1) == byte {
+        // Repeated signs pair from the left, leaving a binary operator in i+++ /re/.
+        let mut first = prev - 1
+        while text.at(first - 1) == byte { first -= 1 }
+        return (prev - first) % 2 == 0
+    }
     if regex_can_follow(byte) { return true }
     if !is_word_byte(byte) { return false }
     let mut word = prev
