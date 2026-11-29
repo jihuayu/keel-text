@@ -472,7 +472,8 @@ fn word_end(text: LineText, start: i64, language: Language) -> i64 {
     let mut end = start + 1
     while true {
         let byte = text.at(end)
-        if is_word_byte(byte) || (language == Language.TypeScript && byte == DOLLAR) ||
+        if is_word_byte(byte) || ((language == Language.TypeScript || language == Language.Sql) &&
+            byte == DOLLAR) ||
         ((language == Language.Yaml || language == Language.Toml) && byte == 45) {
             end += 1
         } else {

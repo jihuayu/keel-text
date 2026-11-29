@@ -282,6 +282,17 @@ fn test_python_and_sql() {
     check_token(done, tail, "middle $$ end$body$", HighlightGroup.String)
     check_token(done, tail, "COMMIT", HighlightGroup.KeywordControl)
     assert_msg(done.out_state.same(initial), "SQL dollar quote state did not reset")
+
+    let identifier = "SELECT col$tag$ FROM t"
+    let named = lex_line(Language.Sql, identifier, initial) orelse {
+        assert_msg(false, "lex allocation failed")
+        return
+    }
+    defer named.destroy()
+    check_partition(named, identifier)
+    check_token(named, identifier, "col$tag$", HighlightGroup.Plain)
+    check_token(named, identifier, "FROM", HighlightGroup.Keyword)
+    assert_msg(named.out_state.same(initial), "SQL identifier opened a dollar quote")
 }
 
 fn test_other_grammars() {
