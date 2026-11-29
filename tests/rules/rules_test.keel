@@ -175,6 +175,16 @@ test "Markdown inline triggers preserve payload and both delimiters" {
     }
 }
 
+test "Markdown edits preserve NUL bytes in the replaced range" {
+    let source = "**a\0b**"
+    let action = markdown(source)
+    assert_msg(action.edit.apply("**a\0c**") == None, "stale text after NUL")
+    let applied = require(action.edit.apply(source), "apply Markdown edit")
+    assert_eq(applied, "a\0b")
+    assert_eq(action.caret, byte_len(applied))
+    assert_eq(require(action.edit.inverse().apply(applied), "undo Markdown edit"), source)
+}
+
 test "Notation visibility follows caret and deletion ranges and can be forced" {
     let action = markdown("**word**")
     let open = require(action.ghosts.get(0), "expected opening ghost")
@@ -380,6 +390,14 @@ test "spacing preserves existing whitespace, punctuation, emoji and grapheme ext
     assert_eq(han.range.start, 7)
     let hangul = require(cjk_latin_spacing("Latin한").first(), "decomposed Hangul")
     assert_eq(hangul.range.start, 5)
+}
+
+test "spacing edits preserve NUL bytes on both sides of the insertion" {
+    let source = "a\0中A\0b"
+    let edit = require(cjk_latin_spacing(source).first(), "expected spacing edit")
+    let applied = require(edit.apply(source), "apply spacing edit")
+    assert_eq(applied, "a\0中 A\0b")
+    assert_eq(require(edit.inverse().apply(applied), "undo spacing edit"), source)
 }
 
 test "inline tags preserve Unicode names, nested paths and byte ranges" {

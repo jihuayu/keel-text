@@ -9,6 +9,7 @@ import typing
 import word
 
 import std.collections.{Vec}
+import std.internal.rt.{byte_slice_raw}
 import std.text.{byte_at, byte_len, byte_slice}
 
 pub struct TextRange {
@@ -30,14 +31,12 @@ impl TextEdit {
         if start > end || !valid_offset(text, start) || !valid_offset(text, end) {
             return None
         }
-        if byte_slice(text, start, end) != self.original {
+        if byte_slice_raw(text, start, end) != self.original {
             return None
         }
-        return Some(byte_slice(
-            text,
-            0,
-            start,
-        ) ++ self.replacement ++ byte_slice(text, end, byte_len(text)))
+        let prefix = byte_slice_raw(text, 0, start)
+        let suffix = byte_slice_raw(text, end, byte_len(text))
+        return Some(prefix ++ self.replacement ++ suffix)
     }
 
     pub fn inverse(self) -> TextEdit {
@@ -140,7 +139,7 @@ fn replacement_edit(
 ) -> TextEdit {
     return TextEdit {
         range: TextRange { start: start, end: end },
-        original: byte_slice(text, start, end),
+        original: byte_slice_raw(text, start, end),
         replacement: replacement,
     }
 }
@@ -187,12 +186,12 @@ fn escaped(text: String, start: i64, at: i64) -> bool {
 fn markdown_action(
     text: String, kind: RuleKind, start: i64, body_start: i64, body_end: i64, end: i64,
 ) -> RuleAction {
-    let body = byte_slice(text, body_start, body_end)
+    let body = byte_slice_raw(text, body_start, body_end)
     let mut ghosts = Vec[NotationGhost].new()
-    ghosts.push(NotationGhost { offset: start, marker: byte_slice(text, start, body_start) })
+    ghosts.push(NotationGhost { offset: start, marker: byte_slice_raw(text, start, body_start) })
     let caret = start + byte_len(body)
     if body_end < end {
-        ghosts.push(NotationGhost { offset: caret, marker: byte_slice(text, body_end, end) })
+        ghosts.push(NotationGhost { offset: caret, marker: byte_slice_raw(text, body_end, end) })
     }
     return RuleAction {
         kind: kind,
