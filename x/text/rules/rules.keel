@@ -4,6 +4,7 @@ package x.text.rules
 
 import grapheme
 import spacing
+import tag
 import typing
 import word
 

@@ -3,7 +3,7 @@
 package tests.rules
 
 import std.collections.{Vec}
-import std.text.{byte_len}
+import std.text.{byte_len, byte_slice}
 
 import x.text.rules.{
     AutoPair,
@@ -16,6 +16,7 @@ import x.text.rules.{
     cjk_latin_spacing,
     default_auto_pairs,
     grapheme_boundaries,
+    inline_tags,
     markdown_input,
     markdown_task_input,
     smart_punctuation_input,
@@ -381,6 +382,37 @@ test "spacing preserves existing whitespace, punctuation, emoji and grapheme ext
     assert_eq(hangul.range.start, 5)
 }
 
+test "inline tags preserve Unicode names, nested paths and byte ranges" {
+    let text = "中 #tag (#nested/项目/café) “#java-script” #2026-notes"
+    let tags = inline_tags(text)
+    let expected: []String = ["tag", "nested/项目/café", "java-script", "2026-notes"]
+    assert_eq(tags.len(), expected.len)
+    let first = require(tags.first(), "expected tag")
+    assert_eq(first.range.start, 4)
+    assert_eq(first.range.end, 8)
+    let mut index = 0
+    while index < tags.len() {
+        let tag = require(tags.get(index), "expected tag with range and name")
+        assert_eq(tag.name, expected[index])
+        assert_eq(byte_slice(text, tag.range.start, tag.range.end), "#" ++ tag.name)
+        index += 1
+    }
+}
+
+test "inline tags exclude headings, CSS hex colors and malformed paths" {
+    assert_eq(inline_tags("#heading").len(), 0)
+    assert_eq(inline_tags("  #heading\r\n# Heading #ignored\n##\tTitle #ignored").len(), 0)
+    assert_eq(inline_tags("Colors #fff #ABCD #ABCDEF #a0b1c2d3 and #123.").len(), 0)
+    assert_eq(inline_tags("URL https://example.test/#fragment or text#suffix.").len(), 0)
+    assert_eq(inline_tags("Skip \\#escaped ##double #nested//tag #trailing/ #one#two").len(), 0)
+    let tags = inline_tags("# Heading\nSaved #ffg, #abcde, #fff/theme and #heading.")
+    assert_eq(tags.len(), 4)
+    assert_eq(require(tags.get(0), "three non-hex letters").name, "ffg")
+    assert_eq(require(tags.get(1), "five letters").name, "abcde")
+    assert_eq(require(tags.get(2), "nested path starting with hex letters").name, "fff/theme")
+    assert_eq(require(tags.get(3), "inline heading name").name, "heading")
+}
+
 fn main() -> void {
     let action = markdown("**keel**")
     assert_eq(action.edit.apply("**keel**") orelse "", "keel")
@@ -388,4 +420,6 @@ fn main() -> void {
     assert_boundaries(word_boundaries("中文Keel"), [0, 3, 6, 10])
     let spacing = require(cjk_latin_spacing("中A").first(), "spacing between scripts")
     assert_eq(spacing.apply("中A") orelse "", "中 A")
+    let tag = require(inline_tags("hello #nested/tag #fff").first(), "nested tag")
+    assert_eq(tag.name, "nested/tag")
 }
