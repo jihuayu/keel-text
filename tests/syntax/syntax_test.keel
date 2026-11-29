@@ -193,6 +193,18 @@ fn test_typescript() {
         check_token(division, source, " / suffix`", HighlightGroup.String)
     }
 
+    let gap_source = "`${i++ /* gap */ / 2} / suffix`"
+    let gap = lex_line(Language.TypeScript, gap_source, initial) orelse {
+        assert_msg(false, "lex allocation failed")
+        return
+    }
+    defer gap.destroy()
+    check_partition(gap, gap_source)
+    check_token(gap, gap_source, "/* gap */", HighlightGroup.Comment)
+    check_token(gap, gap_source, "2", HighlightGroup.Number)
+    check_token(gap, gap_source, " / suffix`", HighlightGroup.String)
+    assert_msg(gap.out_state.same(initial), "comment-gap template state did not reset")
+
     for source in ["`${i+++ /[{]/.test(value)}`", "`${i--- /[{]/.test(value)}`"] {
         check_group(Language.TypeScript, source, "/[{]/", HighlightGroup.String)
     }
@@ -231,6 +243,27 @@ fn test_typescript() {
     )
     check_edit(relex_edit(cache, 0, 1, [template]), 0, 4, 4)
     check_cache(cache, Language.TypeScript, [template, "text${1}", "end`", "after()"])
+}
+
+fn test_typescript_multiline_division() {
+    let start = "`${i++ /* gap"
+    let finish = "*/ / 2 /[key].lastIndex} end`"
+    let cache = LineLexCache.create(Language.TypeScript, [start, finish]) orelse {
+        assert_msg(false, "cache allocation failed")
+        return
+    }
+    defer cache.destroy()
+    let slash = cache.token(1, 2) orelse { assert_msg(false, "division slash missing"); return }
+    check_span(slash, 3, 4, HighlightGroup.Operator)
+
+    check_edit(relex_edit(cache, 0, 1, ["`${++ /* gap"]), 0, 2, 2)
+    let regex = cache.token(1, 2) orelse { assert_msg(false, "regex token missing"); return }
+    check_span(regex, 3, 8, HighlightGroup.String)
+
+    let prefix_line = "++ /[{]/.lastIndex })()}`"
+    check_edit(relex_edit(cache, 0, 2, ["`${(() => { i", prefix_line]), 0, 2, 2)
+    let prefix_regex = cache.token(1, 2) orelse { assert_msg(false, "regex token missing"); return }
+    check_span(prefix_regex, 3, 8, HighlightGroup.String)
 }
 
 fn test_python_and_sql() {
@@ -525,6 +558,7 @@ fn test_owned_cache() {
 
 test "Keel and JSON byte spans" { test_keel_and_json() }
 test "TypeScript interpolation state" { test_typescript() }
+test "TypeScript slash context across multiline comments" { test_typescript_multiline_division() }
 test "Python and SQL tokenization" { test_python_and_sql() }
 test "grammar aliases and fallback" { test_other_grammars() }
 test "comment and raw string edit propagation" { test_comment_and_raw_edits() }
@@ -534,6 +568,7 @@ test "cache owns its text outside the caller memory scope" { test_owned_cache() 
 fn main() {
     test_keel_and_json()
     test_typescript()
+    test_typescript_multiline_division()
     test_python_and_sql()
     test_other_grammars()
     test_comment_and_raw_edits()
