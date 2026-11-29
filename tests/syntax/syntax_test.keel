@@ -266,6 +266,35 @@ fn test_typescript_multiline_division() {
     check_span(prefix_regex, 3, 8, HighlightGroup.String)
 }
 
+fn test_typescript_regex_after_block() {
+    let initial = LineLexState.initial()
+    let start = "const check = `${(() => { if (ok) {}"
+    let opened = lex_line(Language.TypeScript, start, initial) orelse {
+        assert_msg(false, "lex allocation failed")
+        return
+    }
+    defer opened.destroy()
+    let finish = "  /[{]/.test(value); })()} end`;"
+    let closed = lex_line(Language.TypeScript, finish, opened.out_state) orelse {
+        assert_msg(false, "lex allocation failed")
+        return
+    }
+    defer closed.destroy()
+    check_partition(closed, finish)
+    check_token(closed, finish, "/[{]/", HighlightGroup.String)
+    check_token(closed, finish, "test", HighlightGroup.Fn)
+    check_token(closed, finish, " end`", HighlightGroup.String)
+    assert_msg(closed.out_state.same(initial), "regex after block left the template open")
+
+    check_group(
+        Language.TypeScript,
+        "`${(() => { if (ready(ok)) { const x = {}; } /[{]/.test(value); })()}`",
+        "/[{]/",
+        HighlightGroup.String,
+    )
+    check_group(Language.TypeScript, "`${+{} / [2][0] / 3}`", "/", HighlightGroup.Operator)
+}
+
 fn test_python_and_sql() {
     check_group(Language.Python, "def shout(value: str):", "shout", HighlightGroup.Fn)
     check_group(Language.Python, "return False # 注释", "return", HighlightGroup.KeywordControl)
@@ -559,6 +588,7 @@ fn test_owned_cache() {
 test "Keel and JSON byte spans" { test_keel_and_json() }
 test "TypeScript interpolation state" { test_typescript() }
 test "TypeScript slash context across multiline comments" { test_typescript_multiline_division() }
+test "TypeScript regex after an interpolation block" { test_typescript_regex_after_block() }
 test "Python and SQL tokenization" { test_python_and_sql() }
 test "grammar aliases and fallback" { test_other_grammars() }
 test "comment and raw string edit propagation" { test_comment_and_raw_edits() }
@@ -569,6 +599,7 @@ fn main() {
     test_keel_and_json()
     test_typescript()
     test_typescript_multiline_division()
+    test_typescript_regex_after_block()
     test_python_and_sql()
     test_other_grammars()
     test_comment_and_raw_edits()

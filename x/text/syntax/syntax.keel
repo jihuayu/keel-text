@@ -82,10 +82,21 @@ impl Literal {
     }
 }
 
+enum TypeScriptToken {
+    Other,
+    Dot,
+    ControlKeyword,
+    BlockPrefix,
+}
+
 struct TemplateFrame {
     literal: Literal,
     braces: i64,
     typescript_regex_allowed: bool = true,
+    typescript_previous: TypeScriptToken = TypeScriptToken.Other,
+    typescript_parens: i64 = 0,
+    typescript_control_parens: u64 = 0,
+    typescript_statement_braces: u64 = 0,
 }
 
 // A value snapshot after one physical line. Use only with the same language.
@@ -136,6 +147,9 @@ impl LineLexState {
             let a = self.templates[index]
             let b = other.templates[index]
             if a.braces != b.braces || a.typescript_regex_allowed != b.typescript_regex_allowed ||
+            a.typescript_previous != b.typescript_previous || a.typescript_parens != b.typescript_parens ||
+            a.typescript_control_parens != b.typescript_control_parens ||
+            a.typescript_statement_braces != b.typescript_statement_braces ||
             !a.literal.same(b.literal) { return false }
         }
         for index in 0..self.sql_width {
@@ -510,6 +524,11 @@ fn regex_can_follow(byte: i64) -> bool {
         91 | 94 | 123 | 124 | 126 => true,
         _ => false,
     }
+}
+
+// Mark control parentheses and statement braces for the first 64 nesting levels.
+fn typescript_nesting_bit(depth: i64) -> u64 {
+    return if depth < 64 { (1 as u64) << (depth as u64) } else { 0 }
 }
 
 fn typescript_regex_end(text: LineText, start: i64) -> i64 {
@@ -997,9 +1016,12 @@ impl Lexer {
         let frame = self.state.template_depth - 1
         let typescript_hole = language == Language.TypeScript && frame >= 0
         let regex_allowed = typescript_hole && self.state.templates[frame].typescript_regex_allowed
+        let previous = if typescript_hole { self.state.templates[frame].typescript_previous }
+        else { TypeScriptToken.Other }
         let after_token = self.typescript_seen_token
         if typescript_hole {
             self.state.templates[frame].typescript_regex_allowed = false
+            self.state.templates[frame].typescript_previous = TypeScriptToken.Other
             self.typescript_seen_token = true
         }
         if language == Language.Markdown {
@@ -1033,10 +1055,22 @@ impl Lexer {
         }
         if frame >= 0 && (byte == LBRACE || byte == RBRACE) {
             if byte == LBRACE {
+                if typescript_hole {
+                    if previous == TypeScriptToken.BlockPrefix || previous == TypeScriptToken.ControlKeyword {
+                        let bit = typescript_nesting_bit(self.state.templates[frame].braces)
+                        self.state.templates[frame].typescript_statement_braces |= bit
+                    }
+                    self.state.templates[frame].typescript_regex_allowed = true
+                }
                 self.state.templates[frame].braces += 1
-                if typescript_hole { self.state.templates[frame].typescript_regex_allowed = true }
             } else if self.state.templates[frame].braces > 0 {
                 self.state.templates[frame].braces -= 1
+                if typescript_hole {
+                    let bit = typescript_nesting_bit(self.state.templates[frame].braces)
+                    let blocks = self.state.templates[frame].typescript_statement_braces
+                    self.state.templates[frame].typescript_regex_allowed = (blocks & bit) != 0
+                    self.state.templates[frame].typescript_statement_braces = blocks & ~bit
+                }
             } else {
                 self.state.literal = self.state.templates[frame].literal
                 self.state.template_depth -= 1
@@ -1084,12 +1118,36 @@ impl Lexer {
                     "return case throw typeof instanceof in of new delete void yield await do else",
                     false,
                 )
+                if previous != TypeScriptToken.Dot {
+                    if text.word_in(start, end, "if for while with switch catch", false) {
+                        self.state.templates[frame].typescript_previous = TypeScriptToken.ControlKeyword
+                    } else if text.word_in(start, end, "else do try finally", false) {
+                        self.state.templates[frame].typescript_previous = TypeScriptToken.BlockPrefix
+                    }
+                }
             }
             self.word(end)
             return
         }
         let group = symbol_group(byte)
         if typescript_hole {
+            if byte == 40 {
+                if previous == TypeScriptToken.ControlKeyword {
+                    let bit = typescript_nesting_bit(self.state.templates[frame].typescript_parens)
+                    self.state.templates[frame].typescript_control_parens |= bit
+                }
+                self.state.templates[frame].typescript_parens += 1
+            } else if byte == 41 && self.state.templates[frame].typescript_parens > 0 {
+                self.state.templates[frame].typescript_parens -= 1
+                let bit = typescript_nesting_bit(self.state.templates[frame].typescript_parens)
+                let controls = self.state.templates[frame].typescript_control_parens
+                if (controls & bit) != 0 {
+                    self.state.templates[frame].typescript_previous = TypeScriptToken.BlockPrefix
+                    self.state.templates[frame].typescript_control_parens = controls & ~bit
+                }
+            } else if byte == 46 {
+                self.state.templates[frame].typescript_previous = TypeScriptToken.Dot
+            }
             // Postfix ++/-- requires a preceding operand on the same line.
             let sign_pair = (byte == 43 || byte == 45) && next == byte
             self.state.templates[frame].typescript_regex_allowed = if sign_pair {
