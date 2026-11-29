@@ -1,0 +1,44 @@
+//! Typed notebook storage failures.
+
+package x.text.store
+
+import x.sqlite.{SqliteError, SqliteErrorKind}
+import std.bytes.{BytesErr}
+
+pub enum StoreErr {
+    BackendUnavailable,
+    FtsUnavailable,
+    Closed,
+    Busy,
+    InvalidInput(String),
+    InvalidQuery(String),
+    NotFound,
+    AlreadyExists,
+    Conflict,
+    SequenceExhausted,
+    UnsupportedSchema(i64),
+    Corrupt(String),
+    OutOfMemory,
+    Sqlite(SqliteError),
+}
+
+impl StoreErr {
+    pub fn from(error: SqliteError) -> StoreErr {
+        return match error.kind {
+            SqliteErrorKind.BackendUnavailable => StoreErr.BackendUnavailable,
+            SqliteErrorKind.Closed => StoreErr.Closed,
+            SqliteErrorKind.Busy => StoreErr.Busy,
+            SqliteErrorKind.Locked => StoreErr.Busy,
+            SqliteErrorKind.Corrupt => StoreErr.Corrupt(error.message),
+            SqliteErrorKind.OutOfMemory => StoreErr.OutOfMemory,
+            _ => StoreErr.Sqlite(error),
+        }
+    }
+
+    fn from_bytes(error: BytesErr) -> StoreErr {
+        return match error {
+            BytesErr.OutOfMemory => StoreErr.OutOfMemory,
+            _ => StoreErr.Corrupt("invalid binary record"),
+        }
+    }
+}
