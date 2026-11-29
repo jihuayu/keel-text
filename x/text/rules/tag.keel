@@ -1,0 +1,145 @@
+//! Inline hashtags and slash-separated tag paths.
+
+package x.text.rules
+
+import tag_data
+import unicode
+import word
+
+import std.collections.{Vec}
+import std.text.{byte_at, byte_slice}
+
+pub struct InlineTag {
+    // The full UTF-8 byte range, including the opening hash.
+    pub range: TextRange,
+    pub name: String,
+}
+
+const TAG_CONTINUE = 1
+const TAG_START = 2
+
+fn tag_class(code: i64) -> i64 {
+    if code < 128 {
+        if (code >= 65 && code <= 90) || (code >= 97 && code <= 122) {
+            return TAG_START
+        }
+        return if ascii_digit(code) || code == 95 { TAG_CONTINUE } else { 0 }
+    }
+    return unicode_property(TAG_IDENTIFIER_RANGES, code)
+}
+
+fn tag_component_start(code: i64) -> bool {
+    let kind = tag_class(code)
+    return kind == TAG_START ||
+    (kind == TAG_CONTINUE && (code == 95 || word_class(code) == W_NUMERIC))
+}
+
+fn tag_space(code: i64) -> bool {
+    // Unicode White_Space.
+    return (code >= 9 && code <= 13) || code == 32 || code == 0x85 ||
+    code == 0xA0 || code == 0x1680 || (code >= 0x2000 && code <= 0x200A) ||
+    code == 0x2028 || code == 0x2029 || code == 0x202F || code == 0x205F || code == 0x3000
+}
+
+fn tag_open_boundary(code: i64) -> bool {
+    return tag_space(code) ||
+    code == '(' as i64 || code == '[' as i64 || code == '{' as i64 ||
+    code == '"' as i64 || code == '\'' as i64 || code == '“' as i64 || code == '‘' as i64 ||
+    code == '「' as i64 || code == '『' as i64 || code == '【' as i64 ||
+    code == '〈' as i64 || code == '《' as i64 ||
+    code == '（' as i64 || code == '［' as i64 || code == '｛' as i64
+}
+
+fn tag_heading(text: String, start: i64) -> bool {
+    let mut offset = start
+    while offset < start + 6 && byte_at(text, offset) == 35 {
+        offset += 1
+    }
+    let after = byte_at(text, offset)
+    return horizontal_space(after) || line_break(after) || offset == text.len()
+}
+
+fn tag_name_end(text: String, start: i64) -> Option[i64] {
+    let first = scalar_at(text, start)
+    if !tag_component_start(first.code) {
+        return None
+    }
+    let mut offset = start + first.width
+    while offset < text.len() {
+        let scalar = scalar_at(text, offset)
+        if tag_class(scalar.code) != 0 {
+            offset += scalar.width
+            continue
+        }
+        if scalar.code == 47 || scalar.code == 45 {
+            let next = scalar_at(text, offset + 1)
+            if tag_component_start(next.code) {
+                offset += 1 + next.width
+                continue
+            }
+            if scalar.code == 47 {
+                return None
+            }
+        }
+        if scalar.code == 35 {
+            return None
+        }
+        break
+    }
+    return Some(offset)
+}
+
+fn tag_hex_color(text: String, start: i64, end: i64) -> bool {
+    let size = end - start
+    if size != 3 && size != 4 && size != 6 && size != 8 {
+        return false
+    }
+    let mut offset = start
+    while offset < end {
+        let byte = byte_at(text, offset)
+        if !ascii_digit(byte) && (byte < 65 || byte > 70) && (byte < 97 || byte > 102) {
+            return false
+        }
+        offset += 1
+    }
+    return true
+}
+
+// Extract tags in source order. A tag follows whitespace or opening
+// punctuation within a line. Line-leading hashes are reserved for headings.
+// Components accept Unicode identifier characters and internal hyphens.
+// CSS hex color lengths (3, 4, 6, or 8 digits) are reserved.
+pub fn inline_tags(text: String) -> Vec[InlineTag] {
+    let tags = Vec[InlineTag].new()
+    let mut offset = 0
+    let mut previous_code = 0
+    let mut has_line_content = false
+    let mut heading = false
+    while offset < text.len() {
+        let scalar = scalar_at(text, offset)
+        let space = tag_space(scalar.code)
+        if line_break(scalar.code) {
+            has_line_content = false
+            heading = false
+        } else if !space {
+            if scalar.code == 35 {
+                if !has_line_content {
+                    heading = tag_heading(text, offset)
+                } else if !heading && tag_open_boundary(previous_code) {
+                    if let Some(end) = tag_name_end(text, offset + 1) {
+                        if !tag_hex_color(text, offset + 1, end) {
+                            tags.push(InlineTag {
+                                range: TextRange { start: offset, end: end },
+                                name: byte_slice(text, offset + 1, end),
+                            })
+                        }
+                    }
+                }
+            }
+            has_line_content = true
+        }
+        previous_code = scalar.code
+        offset += scalar.width
+    }
+    return tags
+}

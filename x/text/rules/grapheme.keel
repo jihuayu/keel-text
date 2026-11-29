@@ -1,0 +1,129 @@
+//! Default extended grapheme boundaries from Unicode 17.0 UAX #29.
+
+package x.text.rules
+
+import grapheme_data
+import unicode
+
+import std.collections.{Vec}
+
+const G_CR = 1
+const G_LF = 2
+const G_CONTROL = 3
+const G_EXTEND = 4
+const G_ZWJ = 5
+const G_SPACING_MARK = 6
+const G_PREPEND = 7
+const G_L = 8
+const G_V = 9
+const G_T = 10
+const G_LV = 11
+const G_LVT = 12
+const G_REGIONAL_INDICATOR = 13
+
+const INDIC_CONSONANT = 1
+const INDIC_EXTEND = 2
+const INDIC_LINKER = 3
+
+fn grapheme_class(code: i64) -> i64 {
+    if code >= 0xAC00 && code <= 0xD7A3 {
+        return if (code - 0xAC00) % 28 == 0 { G_LV } else { G_LVT }
+    }
+    return unicode_property(GRAPHEME_BREAK_RANGES, code)
+}
+
+fn indic_conjunct_class(code: i64) -> i64 {
+    return if code < 0x300 { 0 } else { unicode_property(INDIC_CONJUNCT_RANGES, code) }
+}
+
+fn extended_pictographic(code: i64) -> bool {
+    return code >= 0xA9 && unicode_property(PICTOGRAPHIC_RANGES, code) != 0
+}
+
+fn grapheme_control(kind: i64) -> bool {
+    return kind == G_CR || kind == G_LF || kind == G_CONTROL
+}
+
+struct GraphemeContext {
+    previous: i64,
+    odd_ri: bool,
+    // Suffixes matching Extended_Pictographic Extend* and that suffix plus ZWJ.
+    pictograph: bool,
+    pictograph_zwj: bool,
+    // Consonant followed by any number of Extend or Linker code points.
+    indic_consonant: bool,
+    indic_linker: bool,
+}
+
+impl GraphemeContext {
+    fn at_start() -> GraphemeContext {
+        return GraphemeContext {
+            previous: 0,
+            odd_ri: false,
+            pictograph: false,
+            pictograph_zwj: false,
+            indic_consonant: false,
+            indic_linker: false,
+        }
+    }
+
+    fn advance(self, kind: i64, indic: i64, pictograph: bool) -> GraphemeContext {
+        let continues_indic = self.indic_consonant && (indic == INDIC_EXTEND || indic == INDIC_LINKER)
+        return GraphemeContext {
+            previous: kind,
+            odd_ri: kind == G_REGIONAL_INDICATOR && !self.odd_ri,
+            pictograph: pictograph || (kind == G_EXTEND && self.pictograph),
+            pictograph_zwj: kind == G_ZWJ && self.pictograph,
+            indic_consonant: indic == INDIC_CONSONANT || continues_indic,
+            indic_linker: continues_indic && (indic == INDIC_LINKER || self.indic_linker),
+        }
+    }
+
+    fn breaks_before(self, right: i64, indic: i64, pictograph: bool) -> bool {
+        let left = self.previous
+        // GB3–GB5
+        if left == G_CR && right == G_LF {
+            return false
+        }
+        if grapheme_control(left) || grapheme_control(right) {
+            return true
+        }
+        // GB6–GB8
+        if (left == G_L && (right == G_L || right == G_V || right == G_LV || right == G_LVT)) ||
+        ((left == G_LV || left == G_V) && (right == G_V || right == G_T)) ||
+        ((left == G_LVT || left == G_T) && right == G_T) {
+            return false
+        }
+        // GB9–GB9c
+        if right == G_EXTEND || right == G_ZWJ || right == G_SPACING_MARK || left == G_PREPEND ||
+        (indic == INDIC_CONSONANT && self.indic_linker) {
+            return false
+        }
+        // GB11–GB13
+        return ! (self.pictograph_zwj && pictograph) &&
+        ! (self.odd_ri && right == G_REGIONAL_INDICATOR)
+    }
+}
+
+// Return UTF-8 byte boundaries, including both endpoints (once for empty text).
+pub fn grapheme_boundaries(text: String) -> Vec[i64] {
+    let boundaries = Vec[i64].new()
+    boundaries.push(0)
+    let mut history = GraphemeContext.at_start()
+    let mut offset = 0
+    while offset < text.len() {
+        let scalar = scalar_at(text, offset)
+        let kind = grapheme_class(scalar.code)
+        let indic = indic_conjunct_class(scalar.code)
+        let pictograph = extended_pictographic(scalar.code)
+        if offset != 0 && history.breaks_before(kind, indic, pictograph) {
+            boundaries.push(offset)
+        }
+        history = history.advance(kind, indic, pictograph)
+        offset += scalar.width
+    }
+    if offset != 0 {
+        boundaries.push(offset)
+    }
+    return boundaries
+}
