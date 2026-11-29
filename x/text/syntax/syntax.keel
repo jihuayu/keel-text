@@ -115,8 +115,7 @@ impl LineLexState {
     pub fn block_comment_depth(self) -> i64 { return self.comment_depth }
 
     pub fn in_multiline_string(self) -> bool {
-        return (self.literal.marker != 0 && self.literal.multiline) ||
-        self.sql_width > 0 || self.yaml_indent >= 0
+        return self.literal.marker != 0 || self.sql_width > 0 || self.yaml_indent >= 0
     }
 
     pub fn interpolation_depth(self) -> i64 { return self.template_depth }

@@ -157,6 +157,23 @@ fn test_typescript() {
     check_token(closed, finish, "// note", HighlightGroup.Comment)
     assert_msg(closed.out_state.same(initial), "template state did not reset")
 
+    let quote = lex_line(Language.TypeScript, "const path = \"part\\", initial) orelse {
+        assert_msg(false, "lex allocation failed")
+        return
+    }
+    defer quote.destroy()
+    assert_msg(
+        quote.out_state.in_multiline_string(),
+        "escaped newline did not leave the quote open",
+    )
+    let continued = lex_line(Language.TypeScript, "end\";", quote.out_state) orelse {
+        assert_msg(false, "lex allocation failed")
+        return
+    }
+    defer continued.destroy()
+    check_token(continued, "end\";", "end\"", HighlightGroup.String)
+    assert_msg(continued.out_state.same(initial), "continued quote did not close")
+
     let template = "const value = `begin"
     let cache = LineLexCache.create(
         Language.TypeScript,
