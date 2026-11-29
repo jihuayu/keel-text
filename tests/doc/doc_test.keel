@@ -2,13 +2,17 @@
 
 package tests.doc
 
+import std.mem.{ArenaMgr}
+
 import x.text.doc.{
     Block, BlockChange, BlockDelta, BlockKind, Document, InlineContent, InlineSpan,
     Mark, MarkInterner, MarkSet, NodeId, NodeIdAllocator, Selection, TextPosition,
     compute_block_delta, stable_hash_string, utf8_to_utf16_offset, utf16_to_utf8_offset,
 }
 
-test "node ids are zero-reserved and monotonic" {
+test "node ids are zero-reserved and monotonic" { check_node_ids() }
+
+fn check_node_ids() {
     assert_msg(NodeId.nil().is_nil(), "nil id")
     assert_msg(!NodeId.create(1).is_nil(), "one is not nil")
 
@@ -23,7 +27,9 @@ test "node ids are zero-reserved and monotonic" {
     assert_msg(first.hash() != second.hash(), "hashes differ")
 }
 
-test "mark sets are canonical regardless of mark order" {
+test "mark sets are canonical regardless of mark order" { check_canonical_mark_sets() }
+
+fn check_canonical_mark_sets() {
     let left_marks = [
         Mark.Link("https://example.test/b"),
         Mark.Bold,
@@ -53,7 +59,9 @@ test "mark sets are canonical regardless of mark order" {
     assert_eq(left.tags().get(0) orelse "", "alpha")
 }
 
-test "mark interner deduplicates structurally equal sets" {
+test "mark interner deduplicates structurally equal sets" { check_mark_interning() }
+
+fn check_mark_interning() {
     let mut interner = MarkInterner.create()
     let first = interner.intern([Mark.Bold, Mark.Italic])
     let second = interner.intern([Mark.Italic, Mark.Bold])
@@ -64,13 +72,17 @@ test "mark interner deduplicates structurally equal sets" {
     assert_msg(!first.equals(third), "different sets")
 }
 
-test "stable string hashes are deterministic" {
+test "stable string hashes are deterministic" { check_string_hashes() }
+
+fn check_string_hashes() {
     assert_eq(stable_hash_string(""), stable_hash_string(""))
     assert_eq(stable_hash_string("keel"), stable_hash_string("ke" ++ "el"))
     assert_msg(stable_hash_string("keel") != stable_hash_string("Keel"), "case-sensitive")
 }
 
-test "node ID reservation and exhaustion preserve monotonic allocation" {
+test "node ID reservation and exhaustion preserve monotonic allocation" { check_node_id_exhaustion() }
+
+fn check_node_id_exhaustion() {
     let mut allocator = NodeIdAllocator.with_start(0)
     allocator.reserve_through(NodeId.create(10))
     allocator.reserve_through(NodeId.create(7))
@@ -86,7 +98,9 @@ test "node ID reservation and exhaustion preserve monotonic allocation" {
     assert_msg(final_ids.try_allocate() == None, "IDs cannot wrap")
 }
 
-test "mark edits preserve aliases and interned snapshots" {
+test "mark edits preserve aliases and interned snapshots" { check_mark_snapshot_isolation() }
+
+fn check_mark_snapshot_isolation() {
     let mut interner = MarkInterner.create()
     let original = interner.intern([Mark.Link("b"), Mark.InlineTag("topic")])
     let hash = original.hash()
@@ -108,14 +122,18 @@ test "mark edits preserve aliases and interned snapshots" {
     assert_eq(interner.len(), 1)
 }
 
-test "mark hashing preserves the link and tag boundary" {
+test "mark hashing preserves the link and tag boundary" { check_mark_payload_hashes() }
+
+fn check_mark_payload_hashes() {
     let left = MarkSet.from_marks([Mark.Link("a"), Mark.Link("b"), Mark.InlineTag("c")])
     let right = MarkSet.from_marks([Mark.Link("a"), Mark.InlineTag("b"), Mark.InlineTag("c")])
     assert_msg(!left.equals(right), "different payload categories")
     assert_msg(left.hash() != right.hash(), "payload boundaries are hashed")
 }
 
-test "inline runs normalize by structural mark equality" {
+test "inline runs normalize by structural mark equality" { check_inline_normalization() }
+
+fn check_inline_normalization() {
     let mut interner = MarkInterner.create()
     let bold = interner.intern([Mark.Bold, Mark.Italic])
     let equivalent = MarkSet.from_marks([Mark.Italic, Mark.Bold])
@@ -143,7 +161,9 @@ test "inline runs normalize by structural mark equality" {
     assert_eq(InlineContent.plain("").span_count(), 0)
 }
 
-test "inline splitting preserves marks and merges again at the join" {
+test "inline splitting preserves marks and merges again at the join" { check_inline_splitting() }
+
+fn check_inline_splitting() {
     let bold = MarkSet.single(Mark.Bold)
     let content = InlineContent.create([
         InlineSpan.create("A你😀B", bold),
@@ -188,7 +208,9 @@ test "inline splitting preserves marks and merges again at the join" {
     assert_eq(tail.span_count(), 0)
 }
 
-test "UTF-8 byte and UTF-16 unit offsets round-trip at scalar boundaries" {
+test "UTF-8 byte and UTF-16 unit offsets round-trip at scalar boundaries" { check_unicode_offsets() }
+
+fn check_unicode_offsets() {
     let text = "é中😀é"
     let byte_offsets = [0, 2, 5, 9, 10, 12]
     let utf16_offsets = [0, 1, 2, 4, 5, 6]
@@ -208,7 +230,9 @@ test "UTF-8 byte and UTF-16 unit offsets round-trip at scalar boundaries" {
     assert_eq(utf16_to_utf8_offset("", 0) orelse -1, 0)
 }
 
-test "normalization and hashing preserve embedded NULs" {
+test "normalization and hashing preserve embedded NULs" { check_embedded_nul() }
+
+fn check_embedded_nul() {
     let marks = MarkSet.empty()
     let text = InlineContent.create([InlineSpan.create("a\0", marks), InlineSpan.create("b", marks)])
     assert_eq(text.byte_len(), 3)
@@ -221,7 +245,9 @@ fn text_block(id: u64, kind: BlockKind, text: String) -> Block {
     return Block.leaf(NodeId.create(id), kind, InlineContent.plain(text))
 }
 
-test "all block kinds retain payloads and canonical hashes" {
+test "all block kinds retain payloads and canonical hashes" { check_block_kinds() }
+
+fn check_block_kinds() {
     let kinds = [
         BlockKind.Paragraph, BlockKind.Heading(6), BlockKind.CodeFence("keel"),
         BlockKind.MathBlock, BlockKind.Quote, BlockKind.BulletList, BlockKind.OrderedList,
@@ -255,7 +281,9 @@ test "all block kinds retain payloads and canonical hashes" {
     }
 }
 
-test "document edits preserve previous snapshots and update ancestor hashes" {
+test "document edits preserve previous snapshots and update ancestor hashes" { check_document_persistence() }
+
+fn check_document_persistence() {
     let leaf = text_block(8, BlockKind.Paragraph, "before")
     let side = text_block(3, BlockKind.CodeFence("keel"), "side")
     let tail = text_block(2, BlockKind.ThematicBreak, "")
@@ -291,7 +319,9 @@ test "document edits preserve previous snapshots and update ancestor hashes" {
     assert_msg(reverted.equals(original), "restoring contents restores the document")
 }
 
-test "document identity validation and tree edits are atomic" {
+test "document identity validation and tree edits are atomic" { check_atomic_tree_edits() }
+
+fn check_atomic_tree_edits() {
     let leaf = text_block(4, BlockKind.Paragraph, "child")
     let keep = text_block(2, BlockKind.Heading(2), "keep")
     let left = text_block(1, BlockKind.BulletList, "").with_children([leaf])
@@ -325,7 +355,9 @@ test "document identity validation and tree edits are atomic" {
     if let Some(_) = only_keep.block(leaf.id()) { assert_msg(false, "subtree IDs leave the index") }
 }
 
-test "the block index preserves high-bit IDs and canonical hashes on removal" {
+test "the block index preserves high-bit IDs and canonical hashes on removal" { check_high_bit_ids() }
+
+fn check_high_bit_ids() {
     let high = (1 as u64) << 63
     let a = text_block(1, BlockKind.Paragraph, "low")
     let b = text_block(high | 1, BlockKind.Paragraph, "high")
@@ -337,7 +369,9 @@ test "the block index preserves high-bit IDs and canonical hashes on removal" {
     assert_eq(remaining.hash(), rebuilt.hash())
 }
 
-test "text selections normalize by tree order and then byte offset" {
+test "text selections normalize by tree order and then byte offset" { check_text_selection_order() }
+
+fn check_text_selection_order() {
     let child = text_block(90, BlockKind.Paragraph, "A你😀B")
     let sibling = text_block(2, BlockKind.Paragraph, "side")
     let node = text_block(8, BlockKind.Quote, "quote").with_children([child, sibling])
@@ -361,7 +395,9 @@ test "text selections normalize by tree order and then byte offset" {
         "a parent precedes its children")
 }
 
-test "text selection positions bridge UTF-16 and reject invalid boundaries" {
+test "text selection positions bridge UTF-16 and reject invalid boundaries" { check_text_selection_offsets() }
+
+fn check_text_selection_offsets() {
     let block = text_block(4, BlockKind.Paragraph, "").with_inline(InlineContent.create([
         InlineSpan.create("你", MarkSet.single(Mark.Bold)),
         InlineSpan.create("😀Z", MarkSet.empty()),
@@ -381,7 +417,9 @@ test "text selection positions bridge UTF-16 and reject invalid boundaries" {
     assert_msg(Selection.Text(point, missing).normalized(document) == None, "reject an unknown block")
 }
 
-test "node and cell-grid selections validate and normalize independently" {
+test "node and cell-grid selections validate and normalize independently" { check_node_and_grid_selections() }
+
+fn check_node_and_grid_selections() {
     let table = text_block(11, BlockKind.Table(4, 5), "")
     let paragraph = text_block(12, BlockKind.Paragraph, "")
     let document = Document.create([table, paragraph]) orelse {
@@ -413,7 +451,9 @@ fn change_for(delta: BlockDelta, id: NodeId) -> Option[BlockChange] {
     return None
 }
 
-test "a descendant edit emits only its local block delta" {
+test "a descendant edit emits only its local block delta" { check_local_block_delta() }
+
+fn check_local_block_delta() {
     let leaf = text_block(3, BlockKind.Paragraph, "before")
     let sibling = text_block(2, BlockKind.Paragraph, "sibling")
     let root = text_block(1, BlockKind.Quote, "").with_children([leaf, sibling])
@@ -445,7 +485,9 @@ test "a descendant edit emits only its local block delta" {
     assert_msg(compute_block_delta(document, document).is_empty(), "shared snapshots")
 }
 
-test "block deltas distinguish moves, ordering, insertions, and removals" {
+test "block deltas distinguish moves, ordering, insertions, and removals" { check_moves_and_ordering_delta() }
+
+fn check_moves_and_ordering_delta() {
     let a = text_block(8, BlockKind.Paragraph, "move")
     let b = text_block(6, BlockKind.Paragraph, "remove")
     let c = text_block(2, BlockKind.Paragraph, "insert")
@@ -488,7 +530,9 @@ test "block deltas distinguish moves, ordering, insertions, and removals" {
     assert_msg(!root_order_delta.is_empty(), "ordering alone is a delta")
 }
 
-test "delta comparison handles radix branch splits and collapses" {
+test "delta comparison handles radix branch splits and collapses" { check_radix_shape_delta() }
+
+fn check_radix_shape_delta() {
     let a = text_block(1, BlockKind.Paragraph, "a")
     let b = text_block(((1 as u64) << 63) | 1, BlockKind.Paragraph, "b")
     let one = Document.create([a]) orelse { assert_msg(false, "create document") return }
@@ -505,7 +549,9 @@ test "delta comparison handles radix branch splits and collapses" {
     }
 }
 
-test "different block records are reported even when their hashes collide" {
+test "different block records are reported even when their hashes collide" { check_hash_collisions() }
+
+fn check_hash_collisions() {
     // These dimensions collide under the block kind's two FNV mixes.
     let first = text_block(1, BlockKind.Table(0, 0), "")
     let second = text_block(1, BlockKind.Table(1, 7696581395027), "")
@@ -518,4 +564,64 @@ test "different block records are reported even when their hashes collide" {
     assert_eq(delta.len(), 1)
     let collision = delta.change(0) orelse { assert_msg(false, "changed block") return }
     assert_msg(collision.before == collision.after, "equal fingerprints still carry a change")
+}
+
+test "wide documents keep a single-block delta in a shared arena" { check_wide_document() }
+
+fn check_wide_document() {
+    let arena = ArenaMgr.create(8 * 1024 * 1024)
+    defer arena.destroy()
+    with (mem: arena) {
+        let first = text_block(1, BlockKind.Paragraph, "original")
+        let mut roots: [512]Block = [first; 512]
+        let mut index = 1
+        while index < roots.len {
+            roots[index] = text_block((index + 1) as u64, BlockKind.Paragraph, "original")
+            index += 1
+        }
+        let before = Document.create(roots[..]) orelse { assert_msg(false, "create wide document") return }
+        let last = roots[511]
+        let edit = last.with_inline(InlineContent.plain("你😀"))
+        let after = before.replace_block(edit) orelse { assert_msg(false, "replace last root") return }
+        assert_eq((before.block(last.id()) orelse edit).inline().text(), "original")
+        assert_eq((after.block(last.id()) orelse last).inline().text(), "你😀")
+        let delta = compute_block_delta(before, after)
+        assert_eq(delta.len(), 1)
+        assert_eq((delta.change(0) orelse { assert_msg(false, "single delta") return }).id.raw, last.id().raw)
+        assert_msg(!delta.root_order_changed(), "content edit shares the order")
+        let caret = TextPosition.from_utf16(after, last.id(), 3) orelse {
+            assert_msg(false, "map the end in UTF-16")
+            return
+        }
+        assert_eq(caret.byte_offset, 7)
+        assert_msg(Selection.Text(caret, caret).normalized(after) != None, "new caret is valid")
+    }
+}
+
+// Standalone entry point for the same conformance cases.
+fn main() {
+    check_node_ids()
+    check_canonical_mark_sets()
+    check_mark_interning()
+    check_string_hashes()
+    check_node_id_exhaustion()
+    check_mark_snapshot_isolation()
+    check_mark_payload_hashes()
+    check_inline_normalization()
+    check_inline_splitting()
+    check_unicode_offsets()
+    check_embedded_nul()
+    check_block_kinds()
+    check_document_persistence()
+    check_atomic_tree_edits()
+    check_high_bit_ids()
+    check_text_selection_order()
+    check_text_selection_offsets()
+    check_node_and_grid_selections()
+    check_local_block_delta()
+    check_moves_and_ordering_delta()
+    check_radix_shape_delta()
+    check_hash_collisions()
+    check_wide_document()
+    println("x.text.doc conformance passed")
 }
