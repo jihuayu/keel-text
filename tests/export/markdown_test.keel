@@ -115,6 +115,12 @@ fn markdown_linked_code() {
 }
 
 fn markdown_inline_math() {
+    let cyclic = import_markdown("[$1](a)$x $2](b)$](u)")
+    let cyclic_paragraph = cyclic.root(0) orelse { return assert_msg(false, "missing cyclic paragraph") }
+    assert_eq(cyclic_paragraph.inline().text(), "[1](a)x 2](b)](u)")
+    assert_eq(export_markdown(cyclic), "\\[$1](a)$x $2](b)$\\](u)\n")
+    assert_msg(cyclic.equals(import_markdown(export_markdown(cyclic))),
+        "alternating provisional math probes recover and round-trip")
     let escaped = import_markdown("$\\{x\\}$")
     let formula = escaped.root(0) orelse { return assert_msg(false, "missing escaped formula") }
     assert_eq(formula.inline().text(), "\\{x\\}")
