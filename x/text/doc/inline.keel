@@ -3,8 +3,9 @@
 package x.text.doc
 
 import std.collections.{Vec}
+import std.text.{is_valid_utf8}
 
-// Keel strings are UTF-8. Read the lead byte at a scalar boundary.
+// Read a lead byte at a scalar boundary in validated UTF-8.
 fn utf8_scalar_width(byte: u8) -> i64 {
     if byte < 128 { return 1 }
     if byte < 224 { return 2 }
@@ -17,9 +18,9 @@ fn is_utf8_boundary(text: String, offset: i64) -> bool {
     return offset == text.len || (text[offset] & 192) != 128
 }
 
-// Return None for an out-of-range offset or one inside a UTF-8 scalar.
+// Return None for malformed UTF-8, an out-of-range offset, or an offset inside a scalar.
 pub fn utf8_to_utf16_offset(text: String, byte_offset: i64) -> Option[i64] {
-    if !is_utf8_boundary(text, byte_offset) { return None }
+    if !is_utf8_boundary(text, byte_offset) || !is_valid_utf8(text) { return None }
     let mut bytes = 0
     let mut units = 0
     while bytes < byte_offset {
@@ -30,9 +31,9 @@ pub fn utf8_to_utf16_offset(text: String, byte_offset: i64) -> Option[i64] {
     return Some(units)
 }
 
-// Return None for an out-of-range offset or one inside a surrogate pair.
+// Return None for malformed UTF-8, an out-of-range offset, or an offset inside a surrogate pair.
 pub fn utf16_to_utf8_offset(text: String, utf16_offset: i64) -> Option[i64] {
-    if utf16_offset < 0 || utf16_offset > text.len { return None }
+    if utf16_offset < 0 || utf16_offset > text.len || !is_valid_utf8(text) { return None }
     let mut bytes = 0
     let mut units = 0
     while units < utf16_offset && bytes < text.len {

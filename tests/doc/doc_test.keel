@@ -3,6 +3,7 @@
 package tests.doc
 
 import std.mem.{ArenaMgr}
+import std.text.{byte_slice}
 
 import x.text.doc.{
     Block, BlockChange, BlockDelta, BlockKind, Document, InlineContent, InlineSpan,
@@ -253,6 +254,31 @@ fn check_unicode_offsets() {
     assert_msg(utf16_to_utf8_offset(text, -1) == None, "negative coordinate")
     assert_eq(utf8_to_utf16_offset("", 0) orelse -1, 0)
     assert_eq(utf16_to_utf8_offset("", 0) orelse -1, 0)
+}
+
+test "UTF coordinate conversion rejects malformed UTF-8" { check_malformed_utf8_offsets() }
+
+fn check_malformed_utf8_offsets() {
+    let lead = byte_slice("😀", 0, 1)
+    let truncated = lead ++ "x"
+    assert_eq(truncated.len, 2)
+    assert_eq(truncated[0], 240)
+    assert_msg(utf16_to_utf8_offset(truncated, 2) == None, "reject a byte offset past the truncated scalar")
+
+    let bad_continuation = lead ++ "xyz"
+    let stray_continuation = byte_slice("é", 1, 2)
+    // Construct E0 80 80 (overlong) and ED A0 80 (surrogate) from valid source text.
+    let continuation = byte_slice("ࠀ", 2, 3)
+    let overlong = byte_slice("ࠀ", 0, 1) ++ continuation ++ continuation
+    let surrogate = byte_slice("퀀", 0, 1) ++ byte_slice("ࠀ", 1, 3)
+    for text in [truncated, bad_continuation, stray_continuation, overlong, surrogate] {
+        assert_msg(utf8_to_utf16_offset(text, text.len) == None, "reject ill-formed UTF-8 at the end")
+        assert_msg(utf16_to_utf8_offset(text, 1) == None, "reject ill-formed UTF-8 during conversion")
+    }
+
+    let bad_suffix = "a" ++ truncated
+    assert_msg(utf8_to_utf16_offset(bad_suffix, 1) == None, "reject a malformed suffix")
+    assert_msg(utf16_to_utf8_offset(bad_suffix, 1) == None, "reject a malformed suffix")
 }
 
 test "normalization and hashing preserve embedded NULs" { check_embedded_nul() }
@@ -671,6 +697,7 @@ fn main() {
     check_inline_normalization()
     check_inline_splitting()
     check_unicode_offsets()
+    check_malformed_utf8_offsets()
     check_embedded_nul()
     check_block_kinds()
     check_document_persistence()
