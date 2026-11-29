@@ -2,7 +2,7 @@
 
 package tests.store
 
-import std.fs.{OsFs, path_join}
+import std.fs.{OsFs, path_basename, path_join, path_dirname}
 import x.text.store.{StoreErr}
 import x.text.doc.{Block, BlockKind, Document, InlineContent, InlineSpan, Mark, MarkSet, NodeId}
 
@@ -81,6 +81,12 @@ impl TestDirectory {
         self.fs.remove(path ++ "-wal") catch |_| {}
         self.fs.remove(path ++ "-shm") catch |_| {}
         self.fs.remove(path ++ "-journal") catch |_| {}
+    }
+
+    fn remove_generation(self, path: String) -> void {
+        let generation = path_basename(path_dirname(path))
+        self.remove(path_join(generation, path_basename(path)))
+        require_ok(self.fs.remove(path_join(self.name, generation)))
     }
 
     fn close(self) -> void {

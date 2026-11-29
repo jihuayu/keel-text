@@ -4,6 +4,7 @@ package x.text.store
 
 import x.sqlite.{SqliteError, SqliteErrorKind}
 import std.bytes.{BytesErr}
+import std.fs.{FsErr}
 
 pub enum StoreErr {
     BackendUnavailable,
@@ -20,6 +21,7 @@ pub enum StoreErr {
     Corrupt(String),
     OutOfMemory,
     Sqlite(SqliteError),
+    FileSystem(FsErr),
 }
 
 impl StoreErr {
@@ -32,6 +34,19 @@ impl StoreErr {
             SqliteErrorKind.Corrupt => StoreErr.Corrupt(error.message),
             SqliteErrorKind.OutOfMemory => StoreErr.OutOfMemory,
             _ => StoreErr.Sqlite(error),
+        }
+    }
+
+    // Keep diagnostics in the caller's arena when releasing verification scratch.
+    fn copy_diagnostic(self) -> StoreErr {
+        return match self {
+            StoreErr.Sqlite(sqlite) => StoreErr.Sqlite(SqliteError {
+                kind: sqlite.kind, code: sqlite.code, extended_code: sqlite.extended_code, message: sqlite.message ++ "",
+            }),
+            StoreErr.Corrupt(message) => StoreErr.Corrupt(message ++ ""),
+            StoreErr.InvalidInput(message) => StoreErr.InvalidInput(message ++ ""),
+            StoreErr.InvalidQuery(message) => StoreErr.InvalidQuery(message ++ ""),
+            _ => self,
         }
     }
 

@@ -1,4 +1,4 @@
-//! Local-first SQLite notebook persistence.
+//! Local-first SQLite notebook persistence, FTS5 search, and verified backups.
 
 package x.text.store
 
