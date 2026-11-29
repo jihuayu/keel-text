@@ -1,0 +1,100 @@
+//! Structural deltas for incremental persistence and layout.
+
+package x.text.doc
+
+import std.collections.{Vec}
+
+pub struct BlockRevision {
+    pub parent_id: NodeId,
+    // Fingerprint of the block's local data, ordered child IDs, and parent.
+    pub hash: u64,
+}
+
+pub struct BlockChange {
+    pub id: NodeId,
+    // An addition has no before record. A removal has no after record.
+    pub before: Option[BlockRevision],
+    pub after: Option[BlockRevision],
+}
+
+pub struct BlockDelta {
+    changes: Vec[BlockChange],
+    root_order_changed: bool,
+}
+
+impl BlockDelta {
+    pub fn len(self) -> i64 { return self.changes.len() }
+    pub fn change(self, index: i64) -> Option[BlockChange] { return self.changes.get(index) }
+    pub fn root_order_changed(self) -> bool { return self.root_order_changed }
+
+    pub fn is_empty(self) -> bool {
+        return self.changes.is_empty() && !self.root_order_changed
+    }
+}
+
+// Emit one record per added, removed, or locally changed block. Root order
+// has its own flag. Shared radix branches are skipped by storage identity,
+// so a small edit does not scan the unchanged blocks of a persistent version.
+// Independently built versions can require visiting every block.
+pub fn compute_block_delta(before: Document, after: Document) -> BlockDelta {
+    let changes = Vec[BlockChange].create()
+    compare_indexes(before.index, after.index, 1, changes)
+    let order_changed = before.root_order_hash != after.root_order_hash ||
+        !node_id_lists_equal(before.roots, after.roots)
+    return BlockDelta { changes: changes, root_order_changed: order_changed }
+}
+
+fn revision(entry: IndexedBlock) -> BlockRevision {
+    return BlockRevision { parent_id: entry.parent, hash: entry.hash() }
+}
+
+// When the other index has a branch here, place a leaf or empty index on
+// that same level without allocating a branch.
+fn split_index(index: BlockIndex, node: Option[BlockIndexNode], bit: u64) -> (BlockIndex, BlockIndex) {
+    let empty = BlockIndex.empty()
+    return match node {
+        Some(BlockIndexNode.Branch(left, right)) => (left, right),
+        Some(BlockIndexNode.Leaf(entry)) => {
+            if (entry.block.id().raw & bit) == 0 { (index, empty) } else { (empty, index) }
+        },
+        None => (empty, empty),
+    }
+}
+
+fn compare_indexes(before: BlockIndex, after: BlockIndex, bit: u64, changes: Vec[BlockChange]) -> void {
+    if before.storage == after.storage { return }
+
+    let old = before.read()
+    let next = after.read()
+    if is_branch(old) || is_branch(next) {
+        let (old_left, old_right) = split_index(before, old, bit)
+        let (new_left, new_right) = split_index(after, next, bit)
+        compare_indexes(old_left, new_left, bit << 1, changes)
+        compare_indexes(old_right, new_right, bit << 1, changes)
+        return
+    }
+
+    if let Some(BlockIndexNode.Leaf(previous)) = old {
+        if let Some(BlockIndexNode.Leaf(current)) = next {
+            if previous.block.id().equals(current.block.id()) {
+                if !previous.parent.equals(current.parent) || !previous.block.local_equals(current.block) {
+                    changes.push(BlockChange {
+                        id: current.block.id(), before: Some(revision(previous)), after: Some(revision(current)),
+                    })
+                }
+                return
+            }
+        }
+        changes.push(BlockChange { id: previous.block.id(), before: Some(revision(previous)), after: None })
+    }
+    if let Some(BlockIndexNode.Leaf(current)) = next {
+        changes.push(BlockChange { id: current.block.id(), before: None, after: Some(revision(current)) })
+    }
+}
+
+fn is_branch(node: Option[BlockIndexNode]) -> bool {
+    return match node {
+        Some(BlockIndexNode.Branch(_, _)) => true,
+        _ => false,
+    }
+}

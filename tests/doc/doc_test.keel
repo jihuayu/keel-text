@@ -3,8 +3,9 @@
 package tests.doc
 
 import x.text.doc.{
-    Block, BlockKind, Document, InlineContent, InlineSpan, Mark, MarkInterner, MarkSet, NodeId, NodeIdAllocator,
-    Selection, TextPosition, stable_hash_string, utf8_to_utf16_offset, utf16_to_utf8_offset,
+    Block, BlockChange, BlockDelta, BlockKind, Document, InlineContent, InlineSpan,
+    Mark, MarkInterner, MarkSet, NodeId, NodeIdAllocator, Selection, TextPosition,
+    compute_block_delta, stable_hash_string, utf8_to_utf16_offset, utf16_to_utf8_offset,
 }
 
 test "node ids are zero-reserved and monotonic" {
@@ -400,4 +401,121 @@ test "node and cell-grid selections validate and normalize independently" {
     assert_msg(Selection.CellGrid(table.id(), 0, 0, 4, 0).normalized(document) == None, "row out of bounds")
     assert_msg(Selection.CellGrid(table.id(), 0, -1, 0, 0).normalized(document) == None, "negative column")
     assert_msg(Selection.CellGrid(paragraph.id(), 0, 0, 0, 0).normalized(document) == None, "requires a table")
+}
+
+fn change_for(delta: BlockDelta, id: NodeId) -> Option[BlockChange] {
+    let mut index = 0
+    while index < delta.len() {
+        let change = delta.change(index) orelse { return None }
+        if change.id.equals(id) { return Some(change) }
+        index += 1
+    }
+    return None
+}
+
+test "a descendant edit emits only its local block delta" {
+    let leaf = text_block(3, BlockKind.Paragraph, "before")
+    let sibling = text_block(2, BlockKind.Paragraph, "sibling")
+    let root = text_block(1, BlockKind.Quote, "").with_children([leaf, sibling])
+    let document = Document.create([root]) orelse { assert_msg(false, "create document") return }
+    let updated = document.replace_block(leaf.with_inline(InlineContent.plain("after"))) orelse {
+        assert_msg(false, "update leaf")
+        return
+    }
+
+    let delta = compute_block_delta(document, updated)
+    assert_eq(delta.len(), 1)
+    assert_msg(!delta.root_order_changed(), "leaf changes preserve root order")
+    let change = delta.change(0) orelse { assert_msg(false, "leaf change") return }
+    let before = change.before orelse { assert_msg(false, "previous leaf revision") return }
+    let after = change.after orelse { assert_msg(false, "current leaf revision") return }
+    assert_eq(change.id.raw, leaf.id().raw)
+    assert_eq(before.parent_id.raw, root.id().raw)
+    assert_eq(after.parent_id.raw, root.id().raw)
+    assert_msg(before.hash != after.hash, "leaf payload changes its revision hash")
+    let reverse = compute_block_delta(updated, document)
+    let undo = reverse.change(0) orelse { assert_msg(false, "reversed leaf change") return }
+    assert_msg(undo.before == change.after && undo.after == change.before, "revision hashes are stable")
+
+    let equivalent = Document.create([root.with_children([leaf, sibling])]) orelse {
+        assert_msg(false, "independently reconstruct document")
+        return
+    }
+    assert_msg(compute_block_delta(document, equivalent).is_empty(), "independent equivalent trees")
+    assert_msg(compute_block_delta(document, document).is_empty(), "shared snapshots")
+}
+
+test "block deltas distinguish moves, ordering, insertions, and removals" {
+    let a = text_block(8, BlockKind.Paragraph, "move")
+    let b = text_block(6, BlockKind.Paragraph, "remove")
+    let c = text_block(2, BlockKind.Paragraph, "insert")
+    let left = text_block(1, BlockKind.Quote, "").with_children([a, b])
+    let right = text_block(3, BlockKind.Quote, "")
+    let root = text_block(5, BlockKind.Callout, "").with_children([left, right])
+    let tail = text_block(11, BlockKind.ThematicBreak, "")
+    let document = Document.create([root, tail]) orelse { assert_msg(false, "create document") return }
+    let next_root = root.with_children([left.with_children([c]), right.with_children([a])])
+    let updated = document.replace_block(next_root) orelse { assert_msg(false, "edit subtree") return }
+
+    let delta = compute_block_delta(document, updated)
+    assert_eq(delta.len(), 5)
+    let movement = change_for(delta, a.id()) orelse { assert_msg(false, "moved block") return }
+    let before_move = movement.before orelse { assert_msg(false, "old placement") return }
+    let after_move = movement.after orelse { assert_msg(false, "new placement") return }
+    assert_eq(before_move.parent_id.raw, left.id().raw)
+    assert_eq(after_move.parent_id.raw, right.id().raw)
+    assert_msg(before_move.hash != after_move.hash, "movement changes its revision hash")
+    let removal = change_for(delta, b.id()) orelse { assert_msg(false, "removed block") return }
+    let insertion = change_for(delta, c.id()) orelse { assert_msg(false, "inserted block") return }
+    assert_msg(removal.before != None && removal.after == None, "removal carries the before revision")
+    assert_msg(insertion.before == None && insertion.after != None, "insertion carries the after revision")
+    if let Some(_) = change_for(delta, root.id()) {
+        assert_msg(false, "unchanged ordered child IDs leave the ancestor record intact")
+    }
+
+    let reordered_children = updated.replace_block(next_root.with_children([
+        right.with_children([a]), left.with_children([c]),
+    ])) orelse { assert_msg(false, "reorder children") return }
+    let child_order_delta = compute_block_delta(updated, reordered_children)
+    assert_eq(child_order_delta.len(), 1)
+    assert_eq((child_order_delta.change(0) orelse movement).id.raw, root.id().raw)
+    assert_msg(!child_order_delta.root_order_changed(), "only child order changed")
+
+    let reordered = updated.move_root(1, 0) orelse { assert_msg(false, "reorder roots") return }
+    let root_order_delta = compute_block_delta(updated, reordered)
+    assert_eq(root_order_delta.len(), 0)
+    assert_msg(root_order_delta.root_order_changed(), "root order has a separate change")
+    assert_msg(!root_order_delta.is_empty(), "ordering alone is a delta")
+}
+
+test "delta comparison handles radix branch splits and collapses" {
+    let a = text_block(1, BlockKind.Paragraph, "a")
+    let b = text_block(((1 as u64) << 63) | 1, BlockKind.Paragraph, "b")
+    let one = Document.create([a]) orelse { assert_msg(false, "create document") return }
+    let two = one.insert_root(1, b) orelse { assert_msg(false, "create deep radix branch") return }
+    let added = compute_block_delta(one, two)
+    let removed = compute_block_delta(two, one)
+    for delta in [added, removed] {
+        assert_eq(delta.len(), 1)
+        assert_msg(delta.root_order_changed(), "root membership changes order")
+        assert_eq((delta.change(0) orelse {
+            assert_msg(false, "changed leaf in deep branch")
+            return
+        }).id.raw, b.id().raw)
+    }
+}
+
+test "different block records are reported even when their hashes collide" {
+    // These dimensions collide under the block kind's two FNV mixes.
+    let first = text_block(1, BlockKind.Table(0, 0), "")
+    let second = text_block(1, BlockKind.Table(1, 7696581395027), "")
+    let before = Document.create([first]) orelse { assert_msg(false, "first document") return }
+    let after = before.replace_block(second) orelse { assert_msg(false, "second document") return }
+    assert_eq(first.hash(), second.hash())
+    assert_eq(before.hash(), after.hash())
+    assert_msg(!before.equals(after), "equality still compares the exact payload")
+    let delta = compute_block_delta(before, after)
+    assert_eq(delta.len(), 1)
+    let collision = delta.change(0) orelse { assert_msg(false, "changed block") return }
+    assert_msg(collision.before == collision.after, "equal fingerprints still carry a change")
 }

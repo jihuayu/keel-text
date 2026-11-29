@@ -8,6 +8,7 @@ import block
 import index
 import document
 import selection
+import delta
 
 const FNV_OFFSET: u64 = 14695981039346656037
 const FNV_PRIME: u64 = 1099511628211
