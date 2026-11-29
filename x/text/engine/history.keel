@@ -3,21 +3,10 @@
 package x.text.engine
 
 import transaction
+import intents
 
 import std.collections.{Vec}
 import x.text.doc.{BlockDelta, Document, Selection, compute_block_delta}
-
-pub struct HistoryConfig {
-    // Maximum groups retained in either stack. Zero disables history.
-    pub capacity: i64,
-    // Zero disables coalescing. A group ID opts a transaction into coalescing.
-    pub coalesce_window_ms: u64,
-}
-
-pub struct IntentSeq {
-    // Successful commands are numbered starting at one. Zero is the initial state.
-    pub raw: u64,
-}
 
 pub struct EngineState {
     frame: EditFrame,
@@ -28,6 +17,7 @@ pub struct EngineState {
     seq: IntentSeq,
     timestamp_ms: Option[u64],
     changes: BlockDelta,
+    log: IntentLog,
 }
 
 impl EngineState {
@@ -41,7 +31,7 @@ impl EngineState {
             frame: EditFrame { document: document, selection: selection, ghosts: Ghosts.empty() },
             config: config, undo_stack: Vec[HistoryEntry].create(), redo_stack: Vec[HistoryEntry].create(),
             can_coalesce: false, seq: IntentSeq { raw: 0 }, timestamp_ms: None,
-            changes: compute_block_delta(document, document),
+            changes: compute_block_delta(document, document), log: IntentLog.empty(),
         })
     }
 
@@ -51,11 +41,22 @@ impl EngineState {
     pub fn delta(self) -> BlockDelta { return self.changes }
     pub fn intent_seq(self) -> IntentSeq { return self.seq }
     pub fn timestamp(self) -> Option[u64] { return self.timestamp_ms }
+    pub fn intent_log(self) -> IntentLog { return self.log }
 
     pub fn undo_depth(self) -> i64 { return self.undo_stack.len() }
     pub fn redo_depth(self) -> i64 { return self.redo_stack.len() }
     pub fn undo_entry(self) -> Option[HistoryEntry] { return self.undo_stack.last() }
     pub fn redo_entry(self) -> Option[HistoryEntry] { return self.redo_stack.last() }
+
+    pub fn checkpoint(self) -> IntentCheckpoint {
+        return IntentCheckpoint {
+            document: self.frame.document, selection: self.frame.selection, ghosts: self.frame.ghosts,
+            config: self.config, timestamp_ms: self.timestamp_ms,
+            undo_depth: self.undo_depth(), redo_depth: self.redo_depth(),
+            undo_group: intent_group(self.undo_entry()), redo_group: intent_group(self.redo_entry()),
+            coalescing_open: self.can_coalesce,
+        }
+    }
 
     // Preview the same edits as apply using this state's selection and ghosts.
     // The proposed timestamp is checked by apply when the command is recorded.
@@ -78,6 +79,14 @@ impl HistoryEntry {
         let node = self.inverses.head() orelse { return None }
         return Some(node.tx)
     }
+}
+
+fn intent_group(entry: Option[HistoryEntry]) -> Option[IntentGroup] {
+    let group = entry orelse { return None }
+    return Some(IntentGroup {
+        source: group.source, group: group.group, first_timestamp_ms: group.first_timestamp_ms,
+        last_timestamp_ms: group.last_timestamp_ms, transaction_count: group.transaction_count(),
+    })
 }
 
 // A persistent chain lets a coalesced typing run retain its existing steps
@@ -123,15 +132,26 @@ pub fn apply(state: EngineState, tx: Transaction) -> Result[EngineState, EngineE
     let changed = !delta.is_empty() || !state.frame.ghosts.equals(frame.ghosts)
     let mut next = state
     next.frame = frame
-    next.seq = seq
-    next.timestamp_ms = Some(tx.timestamp_ms)
     next.changes = delta
-    next.can_coalesce = changed
+    next.can_coalesce = changed && tx.group != None &&
+        state.config.capacity > 0 && state.config.coalesce_window_ms != 0
     if changed {
         next.undo_stack = record_history(state, tx, inverse)
         next.redo_stack = Vec[HistoryEntry].create()
     }
-    return Ok(next)
+    return Ok(record_intent(state, next, seq, tx.source, tx.timestamp_ms, IntentCommand.Apply(tx)))
+}
+
+fn record_intent(before: EngineState, after: EngineState, seq: IntentSeq, source: UndoSource,
+    timestamp_ms: u64, command: IntentCommand) -> EngineState {
+    let mut next = after
+    next.seq = seq
+    next.timestamp_ms = Some(timestamp_ms)
+    next.log = before.log.with_entry(IntentEntry {
+        seq: seq, timestamp_ms: timestamp_ms, source: source, command: command,
+        before: before.checkpoint(), after: next.checkpoint(),
+    })
+    return next
 }
 
 fn record_history(state: EngineState, tx: Transaction, inverse: Transaction) -> Vec[HistoryEntry] {
@@ -209,9 +229,8 @@ fn travel_history(state: EngineState, source: UndoSource, timestamp_ms: u64, bac
     next.undo_stack = if backwards { shortened } else { extended }
     next.redo_stack = if backwards { extended } else { shortened }
     next.frame = frame
-    next.seq = seq
-    next.timestamp_ms = Some(timestamp_ms)
     next.can_coalesce = false
     next.changes = compute_block_delta(state.frame.document, frame.document)
-    return Ok(next)
+    let command = if backwards { IntentCommand.Undo } else { IntentCommand.Redo }
+    return Ok(record_intent(state, next, seq, source, timestamp_ms, command))
 }
