@@ -1,6 +1,7 @@
 //! Theme-independent, line-oriented highlighting for fenced code.
 package x.text.syntax
 
+import std.bytes.{ByteBuffer}
 import std.collections.{Vec}
 import std.text.{byte_address, byte_len}
 
@@ -172,8 +173,9 @@ impl LineTokens {
 }
 
 struct LineText {
-    address: i64,
+    address: i64 = 0,
     size: i64,
+    buffer: Option[ByteBuffer] = None,
 }
 
 impl LineText {
@@ -181,8 +183,16 @@ impl LineText {
         return LineText { address: byte_address(text), size: byte_len(text) }
     }
 
+    fn buffered(bytes: ByteBuffer) -> LineText {
+        return LineText { size: bytes.len(), buffer: Some(bytes) }
+    }
+
     fn at(self, index: i64) -> i64 {
         if index < 0 || index >= self.size { return -1 }
+        if let Some(buffer) = self.buffer {
+            let byte = buffer.at(index) orelse { return -1 }
+            return byte as i64
+        }
         return unsafe { ptr_load[u8](self.address, index) as i64 }
     }
 
@@ -1042,4 +1052,238 @@ fn lex_text(language: Language, text: LineText, in_state: LineLexState) -> Optio
     let spans = Vec[TokenSpan].try_owned_with_capacity(counted.count) orelse { return None }
     let _ = lex_pass(language, text, in_state, Some(spans))
     return Some(LineTokens { out_state: counted.state, spans: Some(spans) })
+}
+
+struct CachedLine {
+    source: ByteBuffer,
+    tokens: LineTokens,
+}
+
+impl CachedLine {
+    fn destroy(self) {
+        let CachedLine { source, tokens } = self
+        tokens.destroy()
+        source.destroy()
+    }
+}
+
+// Owns its source text and token spans. Serialize access to the same cache
+// and destroy it once after the last use.
+pub struct LineLexCache {
+    language: Language,
+    lines: Vec[CachedLine],
+}
+
+impl LineLexCache {
+    // The cache copies its input. None indicates OOM.
+    pub fn create(language: Language, lines: []String) -> Option[LineLexCache] {
+        let storage = Vec[CachedLine].try_owned_with_capacity(0) orelse { return None }
+        let cache = LineLexCache { language: language, lines: storage }
+        if relex_edit(cache, 0, 0, lines).status != EditStatus.Applied {
+            cache.destroy()
+            return None
+        }
+        return Some(cache)
+    }
+
+    pub fn line_count(self) -> i64 { return self.lines.len() }
+
+    pub fn out_state(self, line: i64) -> Option[LineLexState] {
+        let entry = self.lines.get(line) orelse { return None }
+        return Some(entry.tokens.out_state)
+    }
+
+    pub fn token_count(self, line: i64) -> i64 {
+        let entry = self.lines.get(line) orelse { return 0 }
+        return entry.tokens.len()
+    }
+
+    pub fn token(self, line: i64, index: i64) -> Option[TokenSpan] {
+        let entry = self.lines.get(line) orelse { return None }
+        return entry.tokens.token(index)
+    }
+
+    pub fn copy_tokens(self, line: i64, output: []mut TokenSpan) -> i64 {
+        let entry = self.lines.get(line) orelse { return 0 }
+        return entry.tokens.copy_tokens(output)
+    }
+
+    fn state_before(self, line: i64) -> LineLexState {
+        if line == 0 { return LineLexState.initial() }
+        return self.lines[line - 1].tokens.out_state
+    }
+
+    pub fn destroy(self) {
+        for line in 0..self.lines.len() { self.lines[line].destroy() }
+        self.lines.destroy()
+    }
+}
+
+pub enum EditStatus {
+    OutOfMemory,
+    Applied,
+    InvalidRange,
+}
+
+// Half-open range in the updated cache. Apply the text splice independently,
+// then repaint this range. A pure deletion can return an empty repaint range.
+pub struct DirtyLineRange {
+    pub start_line: i64,
+    pub end_line: i64,
+    pub relexed_lines: i64,
+    pub status: EditStatus,
+}
+
+impl DirtyLineRange {
+    fn empty(start: i64, status: EditStatus) -> DirtyLineRange {
+        return DirtyLineRange {
+            start_line: start,
+            end_line: start,
+            relexed_lines: 0,
+            status: status,
+        }
+    }
+
+    fn include(mut self, line: i64) {
+        if self.start_line == self.end_line { self.start_line = line }
+        self.end_line = line + 1
+    }
+}
+
+fn same_tokens(a: LineTokens, b: LineTokens) -> bool {
+    if a.len() != b.len() { return false }
+    if let Some(left) = a.spans {
+        let right = b.spans orelse { return false }
+        for index in 0..left.len() {
+            let x = left[index]
+            let y = right[index]
+            if x.group != y.group || x.byte_start != y.byte_start || x.byte_end != y.byte_end {
+                return false
+            }
+        }
+    }
+    return true
+}
+
+struct Edit {
+    start: i64,
+    old_suffix: i64,
+    inserted: i64,
+    new_count: i64,
+    staged: Vec[CachedLine],
+}
+
+impl Edit {
+    fn prepare(self, cache: LineLexCache, new_lines: []String) -> DirtyLineRange {
+        let mut state = cache.state_before(self.start)
+        let mut dirty = DirtyLineRange.empty(self.start, EditStatus.Applied)
+        let oom = DirtyLineRange.empty(self.start, EditStatus.OutOfMemory)
+
+        for index in 0..self.inserted {
+            let source = ByteBuffer.owned_from_str(new_lines[index]) catch |_| { return oom }
+            let tokens = lex_text(cache.language, LineText.buffered(source), state) orelse {
+                source.destroy()
+                return oom
+            }
+            self.staged.push(CachedLine { source: source, tokens: tokens })
+            state = tokens.out_state
+            let line = self.start + index
+            if line >= self.old_suffix || !source.eq(cache.lines[line].source) ||
+            !same_tokens(tokens, cache.lines[line].tokens) {
+                dirty.include(line)
+            }
+        }
+
+        // Compare with the input state of the first aligned suffix line.
+        let mut old_index = self.old_suffix
+        let mut previous_state = cache.state_before(old_index)
+        while old_index < cache.lines.len() && !state.same(previous_state) {
+            if !self.staged.try_reserve(self.staged.len() + 1) { return oom }
+            let old = cache.lines[old_index]
+            let tokens = lex_text(
+                cache.language,
+                LineText.buffered(old.source),
+                state,
+            ) orelse { return oom }
+            if !same_tokens(tokens, old.tokens) {
+                dirty.include(self.start + self.staged.len())
+            }
+            self.staged.push(CachedLine { source: old.source, tokens: tokens })
+            state = tokens.out_state
+            previous_state = old.tokens.out_state
+            old_index += 1
+        }
+        dirty.relexed_lines = self.staged.len()
+        return dirty
+    }
+
+    fn discard(self) {
+        for index in 0..self.staged.len() {
+            let line = self.staged[index]
+            if index < self.inserted { line.destroy() } else { line.tokens.destroy() }
+        }
+    }
+
+    // The caller has reserved the final capacity. Move the untouched tail in
+    // the direction that keeps the unread entries live until they are copied.
+    fn publish(self, lines: Vec[CachedLine]) {
+        for index in self.start..self.old_suffix { lines[index].destroy() }
+        let tail = self.old_suffix + (self.staged.len() - self.inserted)
+        for index in self.old_suffix..tail { lines[index].tokens.destroy() }
+        let old_count = lines.len()
+        let shift = self.new_count - old_count
+
+        if shift > 0 {
+            for index in old_count..self.new_count { lines.push(self.staged[0]) }
+            let mut index = old_count
+            while index > tail {
+                index -= 1
+                let _ = lines.set(index + shift, lines[index])
+            }
+        } else if shift < 0 {
+            for index in tail..old_count {
+                let _ = lines.set(index + shift, lines[index])
+            }
+            while lines.len() > self.new_count { let _ = lines.pop() }
+        }
+
+        for index in 0..self.staged.len() {
+            let _ = lines.set(self.start + index, self.staged[index])
+        }
+    }
+}
+
+// Replace deleted_lines starting at start_line. Re-lex the aligned suffix
+// only while its input state differs. Allocation failure (status 0) and an
+// invalid range both leave the cache contents intact.
+pub fn relex_edit(
+    cache: LineLexCache,
+    start_line: i64,
+    deleted_lines: i64,
+    new_lines: []String,
+) -> DirtyLineRange {
+    let old_count = cache.line_count()
+    if start_line < 0 || start_line > old_count || deleted_lines < 0 ||
+    deleted_lines > old_count - start_line {
+        return DirtyLineRange.empty(start_line, EditStatus.InvalidRange)
+    }
+    let inserted = new_lines.len
+    if inserted == 0 && deleted_lines == 0 {
+        return DirtyLineRange.empty(start_line, EditStatus.Applied)
+    }
+    let oom = DirtyLineRange.empty(start_line, EditStatus.OutOfMemory)
+    let new_count = (old_count - deleted_lines).checked_add(inserted) orelse { return oom }
+    let staged = Vec[CachedLine].try_owned_with_capacity(inserted) orelse { return oom }
+    defer staged.destroy()
+    let edit = Edit {
+        start: start_line, old_suffix: start_line + deleted_lines, inserted: inserted,
+        new_count: new_count, staged: staged,
+    }
+    let dirty = edit.prepare(cache, new_lines)
+    if dirty.status != EditStatus.Applied || !cache.lines.try_reserve(new_count) {
+        edit.discard()
+        return oom
+    }
+    edit.publish(cache.lines)
+    return dirty
 }
