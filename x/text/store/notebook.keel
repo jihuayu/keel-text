@@ -171,11 +171,12 @@ fn initialize(db: SqliteDb) -> Result[void, StoreErr] {
     let version = try scalar(db, "PRAGMA user_version")
     if application == 0 && version == 0 && (try scalar(db, "SELECT count(*) FROM sqlite_master")) == 0 {
         try create_schema(db)
+        try require_search_index(db)
         try db.exec("PRAGMA application_id=1263818836; PRAGMA user_version=1")
     } else {
         try check_schema(application, version)
+        try require_search_index(db)
     }
-    try require_search_index(db)
     try db.commit()
     // SQLite returns "memory" for an in-memory database.
     let rows = try db.query("PRAGMA journal_mode=WAL")

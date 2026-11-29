@@ -5,8 +5,12 @@ package tests.store
 import support
 
 import std.text.{byte_slice}
+import x.sqlite.{SqliteDb}
 import x.text.doc.{Block, BlockKind, Document, InlineContent, InlineSpan, Mark, MarkSet, NodeId}
-import x.text.store.{ParentScope, QueryFilter, SearchMatch, SearchTarget, SnippetField, Store, StoreErr, TextQuery}
+import x.text.store.{
+    ParentScope, QueryFilter, SearchMatch, SearchTarget, SnippetField, Store, StoreErr,
+    TextQuery, verify_store,
+}
 
 test "FTS5 indexes note titles, text, explicit tags, and link attributes" {
     let store = require_store(Store.open(":memory:"))
@@ -106,4 +110,33 @@ test "search updates after block replacement, removal, note rename, and deletion
     require_store(store.delete_note("doc", version))
     assert_eq(require_store(store.search(QueryFilter { text: Some(TextQuery.Fts("active OR changed")) })).len(), 0)
     assert_eq(require_store(store.search(QueryFilter { tag: Some("current") })).len(), 0)
+}
+
+test "missing FTS triggers are rejected on reopen and verification" {
+    let directory = TestDirectory.create()
+    defer directory.close()
+    defer directory.remove("triggers.sqlite")
+    let path = directory.path("triggers.sqlite")
+    let store = require_store(Store.open(path))
+    let doc = some(Document.create([block_text(1, "postings remain intact")]))
+    require_store(store.create_note("trigger", "", "", doc))
+    assert_eq(require_store(store.search(QueryFilter { text: Some(TextQuery.Phrase("postings")) })).len(), 1)
+    require_ok(store.close())
+
+    let editor = require(SqliteDb.open(path))
+    require(editor.exec("DROP TRIGGER blocks_fts_insert"))
+    require_ok(editor.close())
+
+    match verify_store(path) {
+        Err(StoreErr.Corrupt(_)) => {},
+        _ => { assert_msg(false, "verification rejects a missing FTS trigger") },
+    }
+    match Store.open(path) {
+        Err(StoreErr.Corrupt(_)) => {},
+        Ok(reopened) => {
+            reopened.close() catch |_| {}
+            assert_msg(false, "reopen rejects a missing FTS trigger")
+        },
+        Err(_) => { assert_msg(false, "unexpected reopen error") },
+    }
 }
