@@ -5,6 +5,9 @@ package x.text.math
 import std.collections.{Vec}
 import parser
 import symbols
+import metrics
+import layout
+import paths
 
 pub enum MathDialect {
     TeX,
@@ -52,12 +55,13 @@ pub enum MathNodeKind {
     Scripts,
     Delimited,
     Matrix,
+    Cases,
     MatrixRow,
 }
 
 // Children in order: fraction (numerator, denominator), radical (body,
 // degree), scripts (base, subscript, superscript), delimiters and groups
-// (body), matrix (rows), row (cells). Empty marks an omitted optional slot.
+// (body), matrix and cases (rows), row (cells). Empty marks an omitted optional slot.
 // Hole marks a required slot that was missing or a token skipped in recovery.
 pub struct MathNode {
     node_kind: MathNodeKind,

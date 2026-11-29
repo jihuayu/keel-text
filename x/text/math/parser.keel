@@ -374,7 +374,8 @@ impl MathParser {
             self.report(MathDiagnosticKind.MissingToken, self.insertion(), "expected \\end{" ++ name ++ "}")
         }
         let span = math_span(start, end)
-        let body = math_branch(MathNodeKind.Matrix, span, rows)
+        let kind = if name == "cases" { MathNodeKind.Cases } else { MathNodeKind.Matrix }
+        let body = math_branch(kind, span, rows)
         if name == "pmatrix" { return math_delimited(span, body, "(", ")") }
         if name == "bmatrix" { return math_delimited(span, body, "[", "]") }
         if name == "Bmatrix" { return math_delimited(span, body, "{", "}") }
