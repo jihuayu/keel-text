@@ -680,10 +680,16 @@ impl Lexer {
                 end = run_end
                 continue
             }
-            if byte == BACKSLASH && literal.raw && self.language == Language.Python &&
-            (text.at(end + 1) == literal.marker || text.at(end + 1) == BACKSLASH) {
-                end += 2
-                continue
+            if byte == BACKSLASH && literal.raw && self.language == Language.Python {
+                if text.at(end + 1) == literal.marker || text.at(end + 1) == BACKSLASH {
+                    end += 2
+                    continue
+                }
+                if end + 1 == text.size {
+                    self.continued = true
+                    end += 1
+                    continue
+                }
             }
             if byte == BACKSLASH && !literal.raw {
                 self.take(end, literal.group)

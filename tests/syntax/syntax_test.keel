@@ -232,6 +232,25 @@ fn test_python_and_sql() {
     check_token(closed, finish, "7", HighlightGroup.Number)
     assert_msg(closed.out_state.same(initial), "Python triple quote state did not reset")
 
+    let raw_source = "note = r'ends\\"
+    let raw = lex_line(Language.Python, raw_source, initial) orelse {
+        assert_msg(false, "lex allocation failed")
+        return
+    }
+    defer raw.destroy()
+    check_token(raw, raw_source, "r'ends\\", HighlightGroup.String)
+    assert_msg(raw.out_state.in_multiline_string(), "Python raw string did not continue")
+    let raw_finish = "next'; tail()"
+    let raw_closed = lex_line(Language.Python, raw_finish, raw.out_state) orelse {
+        assert_msg(false, "lex allocation failed")
+        return
+    }
+    defer raw_closed.destroy()
+    check_partition(raw_closed, raw_finish)
+    check_token(raw_closed, raw_finish, "next'", HighlightGroup.String)
+    check_token(raw_closed, raw_finish, "tail", HighlightGroup.Fn)
+    assert_msg(raw_closed.out_state.same(initial), "Python raw string did not close")
+
     let sql = "SeLeCt count(\"名\") FROM t WHERE value = 'it''s' AND n >= 1.25 -- row"
     let query = lex_line(Language.Sql, sql, initial) orelse {
         assert_msg(false, "lex allocation failed")
