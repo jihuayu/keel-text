@@ -510,29 +510,6 @@ fn regex_can_follow(byte: i64) -> bool {
     }
 }
 
-fn typescript_regex_start(text: LineText, start: i64) -> bool {
-    let mut prev = start - 1
-    while prev >= 0 && is_space(text.at(prev)) { prev -= 1 }
-    if prev < 0 { return true }
-    let byte = text.at(prev)
-    if (byte == 43 || byte == 45) && text.at(prev - 1) == byte {
-        // Repeated signs pair from the left, leaving a binary operator in i+++ /re/.
-        let mut first = prev - 1
-        while text.at(first - 1) == byte { first -= 1 }
-        return (prev - first) % 2 == 0
-    }
-    if regex_can_follow(byte) { return true }
-    if !is_word_byte(byte) { return false }
-    let mut word = prev
-    while word >= 0 && is_word_byte(text.at(word)) { word -= 1 }
-    return text.word_in(
-        word + 1,
-        prev + 1,
-        "return case throw typeof instanceof in of new delete void yield await do else",
-        false,
-    )
-}
-
 fn typescript_regex_end(text: LineText, start: i64) -> i64 {
     let mut end = start + 1
     let mut in_class = false
@@ -628,6 +605,7 @@ struct Lexer {
     continued: bool,
     html_tag: bool,
     expect_tag: bool,
+    typescript_regex_allowed: bool,
 }
 
 impl Lexer {
@@ -700,6 +678,7 @@ impl Lexer {
                         }
                         self.take(close + literal.hashes, literal.group)
                         self.state.literal = Literal {}
+                        if self.language == Language.TypeScript { self.typescript_regex_allowed = false }
                         return
                     }
                 }
@@ -742,6 +721,7 @@ impl Lexer {
                 self.state.templates[depth] = TemplateFrame { literal: literal, braces: 0 }
                 self.state.template_depth += 1
                 self.state.literal = Literal {}
+                self.typescript_regex_allowed = true
                 return
             }
             if self.language == Language.Bash && literal.interpolation == InterpolationKind.DollarBrace &&
@@ -1013,6 +993,9 @@ impl Lexer {
             self.comment(2)
             return
         }
+        let typescript_hole = language == Language.TypeScript && self.state.template_depth > 0
+        let regex_allowed = self.typescript_regex_allowed
+        if typescript_hole { self.typescript_regex_allowed = false }
         if language == Language.Markdown {
             if byte == 60 && text.starts(start, "<!--") {
                 self.comment(4)
@@ -1035,8 +1018,7 @@ impl Lexer {
         if (is_quote(byte) || byte == BACKTICK) && self.open_quote(byte) { return }
         if language == Language.Sql && byte == DOLLAR && self.sql_string(start) { return }
         if language == Language.Yaml && (byte == 124 || byte == 62) && self.yaml_block() { return }
-        if language == Language.TypeScript && self.state.template_depth > 0 && byte == 47 &&
-        typescript_regex_start(text, start) {
+        if typescript_hole && byte == 47 && regex_allowed {
             let end = typescript_regex_end(text, start)
             if end > start {
                 self.take(end, HighlightGroup.String)
@@ -1047,6 +1029,7 @@ impl Lexer {
             let index = self.state.template_depth - 1
             if byte == LBRACE {
                 self.state.templates[index].braces += 1
+                if typescript_hole { self.typescript_regex_allowed = true }
             } else if self.state.templates[index].braces > 0 {
                 self.state.templates[index].braces -= 1
             } else {
@@ -1088,10 +1071,22 @@ impl Lexer {
             return
         }
         if is_word_start(byte) || (language == Language.TypeScript && byte == DOLLAR) {
-            self.word(word_end(text, start, language))
+            let end = word_end(text, start, language)
+            if typescript_hole {
+                self.typescript_regex_allowed = text.word_in(
+                    start, end, "return case throw typeof instanceof in of new delete void yield await do else", false,
+                )
+            }
+            self.word(end)
             return
         }
         let group = symbol_group(byte)
+        if typescript_hole {
+            // Prefix ++/-- still needs an operand. Postfix ++/-- completes one.
+            self.typescript_regex_allowed = if (byte == 43 || byte == 45) && next == byte {
+                regex_allowed
+            } else { regex_can_follow(byte) }
+        }
         self.take(symbol_end(text, start, group), group)
     }
 
@@ -1151,7 +1146,7 @@ fn lex_pass(
     let mut lexer = Lexer {
         language: language, text: text, words: words_for(language), state: state,
         spans: spans, count: 0, pos: 0, indent: text.skip_space(0), continued: false,
-        html_tag: false, expect_tag: false,
+        html_tag: false, expect_tag: false, typescript_regex_allowed: true,
     }
     lexer.scan()
     return lexer

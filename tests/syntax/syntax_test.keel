@@ -168,6 +168,18 @@ fn test_typescript() {
     check_token(regex, regex_source, "test", HighlightGroup.Fn)
     assert_msg(regex.out_state.same(initial), "regex template state did not reset")
 
+    for source in ["`${++ /[{]/.lastIndex}`", "`${-- /[{]/.lastIndex}`"] {
+        let prefix = lex_line(Language.TypeScript, source, initial) orelse {
+            assert_msg(false, "lex allocation failed")
+            return
+        }
+        defer prefix.destroy()
+        check_partition(prefix, source)
+        check_token(prefix, source, "/[{]/", HighlightGroup.String)
+        check_token(prefix, source, "lastIndex", HighlightGroup.Property)
+        assert_msg(prefix.out_state.same(initial), "prefix regex template state did not reset")
+    }
+
     for source in ["const s = `${i++ / 2} / suffix`;", "const s = `${i-- / 2} / suffix`;"] {
         let division = lex_line(Language.TypeScript, source, initial) orelse {
             assert_msg(false, "lex allocation failed")
