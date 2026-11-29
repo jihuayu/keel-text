@@ -344,6 +344,36 @@ fn test_other_grammars() {
     check_span(literal, 0, 14, HighlightGroup.String)
     let state = yaml.out_state(2) orelse { assert_msg(false, "cached state missing"); return }
     assert_msg(state.same(LineLexState.initial()), "dedent did not close YAML scalar")
+
+    let compact = LineLexCache.create(
+        Language.Yaml,
+        [
+            "items:",
+            "  - key: |2",
+            "      explicit",
+            "    sibling: true",
+            "  - key: |",
+            "      inferred",
+            "    sibling2: false",
+        ],
+    ) orelse {
+        assert_msg(false, "cache allocation failed")
+        return
+    }
+    defer compact.destroy()
+    let explicit = compact.token(2, 0) orelse { assert_msg(false, "token missing"); return }
+    check_span(explicit, 0, 14, HighlightGroup.String)
+    let sibling = compact.token(3, 1) orelse { assert_msg(false, "token missing"); return }
+    check_span(sibling, 4, 11, HighlightGroup.Property)
+    let inferred = compact.token(5, 0) orelse { assert_msg(false, "token missing"); return }
+    check_span(inferred, 0, 14, HighlightGroup.String)
+    let sibling2 = compact.token(6, 1) orelse { assert_msg(false, "token missing"); return }
+    check_span(sibling2, 4, 12, HighlightGroup.Property)
+    let compact_state = compact.out_state(6) orelse {
+        assert_msg(false, "cached state missing")
+        return
+    }
+    assert_msg(compact_state.same(LineLexState.initial()), "compact YAML scalar did not close")
 }
 
 fn test_comment_and_raw_edits() {

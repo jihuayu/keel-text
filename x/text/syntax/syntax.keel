@@ -96,7 +96,10 @@ pub struct LineLexState {
     // For PostgreSQL dollar-quoted strings, including the two dollar signs.
     sql_delimiter: [TAG_LIMIT]u8,
     sql_width: i64,
+    // Required content indentation for a YAML block scalar, or -1 until known.
     yaml_indent: i64,
+    // Mapping or sequence indentation of the active YAML scalar, or -1.
+    yaml_context: i64,
     markdown_fence: i64,
     markdown_width: i64,
 }
@@ -108,14 +111,14 @@ impl LineLexState {
             comment_depth: 0, literal: literal, template_depth: 0,
             templates: [TemplateFrame { literal: literal, braces: 0 }; 16],
             sql_delimiter: [0; 32], sql_width: 0, yaml_indent: -1,
-            markdown_fence: 0, markdown_width: 0,
+            yaml_context: -1, markdown_fence: 0, markdown_width: 0,
         }
     }
 
     pub fn block_comment_depth(self) -> i64 { return self.comment_depth }
 
     pub fn in_multiline_string(self) -> bool {
-        return self.literal.marker != 0 || self.sql_width > 0 || self.yaml_indent >= 0
+        return self.literal.marker != 0 || self.sql_width > 0 || self.yaml_context >= 0
     }
 
     pub fn interpolation_depth(self) -> i64 { return self.template_depth }
@@ -124,6 +127,7 @@ impl LineLexState {
         if self.comment_depth != other.comment_depth ||
         !self.literal.same(other.literal) || self.template_depth != other.template_depth ||
         self.sql_width != other.sql_width || self.yaml_indent != other.yaml_indent ||
+        self.yaml_context != other.yaml_context ||
         self.markdown_fence != other.markdown_fence || self.markdown_width != other.markdown_width {
             return false
         }
@@ -483,6 +487,21 @@ fn word_end(text: LineText, start: i64, language: Language) -> i64 {
     return end
 }
 
+fn yaml_mapping_indent(text: LineText, indent: i64, scalar: i64) -> i64 {
+    let mut key = indent
+    while key < scalar {
+        let byte = text.at(key)
+        if byte == 45 && is_space(text.at(key + 1)) {
+            key = text.skip_space(key + 1)
+        } else if is_space(byte) {
+            key = text.skip_space(key)
+        } else {
+            break
+        }
+    }
+    return key
+}
+
 fn regex_can_follow(byte: i64) -> bool {
     return match byte {
         33 | 37 | 38 | 40 | 42 | 43 | 44 | 45 | 47 | 58 | 59 | 60 | 61 | 62 | 63 |
@@ -788,14 +807,28 @@ impl Lexer {
         let prefix = text.at(prev - 1)
         if prefix != 58 && prefix != 45 { return false }
         let mut end = self.pos + 1
+        let mut digits = 0
+        let mut explicit = -1
         while end < self.pos + 3 {
             let byte = text.at(end)
-            if byte != 43 && byte != 45 && !is_digit(byte) { break }
+            if byte == 43 || byte == 45 {
+                end += 1
+                continue
+            }
+            if !is_digit(byte) || digits > 0 { break }
+            digits += 1
+            if byte >= 49 && byte <= 57 { explicit = byte - 48 }
             end += 1
         }
         let rest = text.at(text.skip_space(end))
         if rest >= 0 && rest != HASH { return false }
-        self.state.yaml_indent = self.indent
+        let base = if prefix == 58 {
+            yaml_mapping_indent(text, self.indent, self.pos)
+        } else {
+            self.indent
+        }
+        self.state.yaml_context = base
+        self.state.yaml_indent = if explicit > 0 { base + explicit } else { -1 }
         self.take(end, HighlightGroup.String)
         return true
     }
@@ -1055,11 +1088,19 @@ impl Lexer {
         let text = self.text
         if self.language == Language.Diff { self.diff_line(); return }
         if self.language == Language.Markdown && self.markdown_line() { return }
-        if self.state.yaml_indent >= 0 {
-            if self.indent == text.size || self.indent > self.state.yaml_indent {
+        if self.state.yaml_context >= 0 {
+            if self.indent == text.size {
                 self.take(text.size, HighlightGroup.String)
                 return
             }
+            if self.indent > self.state.yaml_context {
+                if self.state.yaml_indent < 0 { self.state.yaml_indent = self.indent }
+                if self.indent >= self.state.yaml_indent {
+                    self.take(text.size, HighlightGroup.String)
+                    return
+                }
+            }
+            self.state.yaml_context = -1
             self.state.yaml_indent = -1
         }
         while self.pos < text.size {
