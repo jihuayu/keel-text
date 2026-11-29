@@ -4,6 +4,7 @@ package x.text.rules
 
 import grapheme
 import typing
+import word
 
 import std.collections.{Vec}
 import std.text.{byte_at, byte_len, byte_slice}
