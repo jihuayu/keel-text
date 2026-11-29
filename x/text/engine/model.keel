@@ -22,6 +22,11 @@ pub enum EngineErr {
     InvalidText(NodeId),
     StaleTextEdit(NodeId, TextRange),
     InvalidStructure(NodeId),
+    InvalidHistoryCapacity,
+    NoUndo,
+    NoRedo,
+    TimeWentBackwards(u64, u64),
+    IntentSequenceExhausted,
 }
 
 pub enum TxStep {

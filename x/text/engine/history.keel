@@ -1,0 +1,217 @@
+//! Bounded undo and redo over immutable editor snapshots.
+
+package x.text.engine
+
+import transaction
+
+import std.collections.{Vec}
+import x.text.doc.{BlockDelta, Document, Selection, compute_block_delta}
+
+pub struct HistoryConfig {
+    // Maximum groups retained in either stack. Zero disables history.
+    pub capacity: i64,
+    // Zero disables coalescing. A group ID opts a transaction into coalescing.
+    pub coalesce_window_ms: u64,
+}
+
+pub struct IntentSeq {
+    // Successful commands are numbered starting at one. Zero is the initial state.
+    pub raw: u64,
+}
+
+pub struct EngineState {
+    frame: EditFrame,
+    config: HistoryConfig,
+    undo_stack: Vec[HistoryEntry],
+    redo_stack: Vec[HistoryEntry],
+    can_coalesce: bool,
+    seq: IntentSeq,
+    timestamp_ms: Option[u64],
+    changes: BlockDelta,
+}
+
+impl EngineState {
+    // Keep the arenas of the initial state and shared snapshots alive for the
+    // lifetime of all states and history entries that reference them.
+    pub fn create(document: Document, selection: Option[Selection], config: HistoryConfig)
+        -> Result[EngineState, EngineErr] {
+        if config.capacity < 0 { return Err(EngineErr.InvalidHistoryCapacity) }
+        try validate_selection(document, selection)
+        return Ok(EngineState {
+            frame: EditFrame { document: document, selection: selection, ghosts: Ghosts.empty() },
+            config: config, undo_stack: Vec[HistoryEntry].create(), redo_stack: Vec[HistoryEntry].create(),
+            can_coalesce: false, seq: IntentSeq { raw: 0 }, timestamp_ms: None,
+            changes: compute_block_delta(document, document),
+        })
+    }
+
+    pub fn document(self) -> Document { return self.frame.document }
+    pub fn selection(self) -> Option[Selection] { return self.frame.selection }
+    pub fn ghosts(self) -> Ghosts { return self.frame.ghosts }
+    pub fn delta(self) -> BlockDelta { return self.changes }
+    pub fn intent_seq(self) -> IntentSeq { return self.seq }
+    pub fn timestamp(self) -> Option[u64] { return self.timestamp_ms }
+
+    pub fn undo_depth(self) -> i64 { return self.undo_stack.len() }
+    pub fn redo_depth(self) -> i64 { return self.redo_stack.len() }
+    pub fn undo_entry(self) -> Option[HistoryEntry] { return self.undo_stack.last() }
+    pub fn redo_entry(self) -> Option[HistoryEntry] { return self.redo_stack.last() }
+
+    // Preview the same edits as apply using this state's selection and ghosts.
+    // The proposed timestamp is checked by apply when the command is recorded.
+    pub fn preview(self, tx: Transaction) -> PreviewResult { return preview_frame(self.frame, tx) }
+}
+
+pub struct HistoryEntry {
+    pub source: UndoSource,
+    pub group: Option[u64],
+    pub first_timestamp_ms: u64,
+    pub last_timestamp_ms: u64,
+    inverses: HistorySteps,
+}
+
+impl HistoryEntry {
+    pub fn transaction_count(self) -> i64 { return self.inverses.count }
+
+    // A coalesced group executes its transactions from newest to oldest.
+    pub fn first_inverse(self) -> Option[Transaction] {
+        let node = self.inverses.head() orelse { return None }
+        return Some(node.tx)
+    }
+}
+
+// A persistent chain lets a coalesced typing run retain its existing steps
+// when another edit is appended. Applying the chain builds its reverse for redo.
+struct HistorySteps {
+    storage: Option[Vec[HistoryStep]],
+    count: i64,
+}
+
+struct HistoryStep {
+    tx: Transaction,
+    rest: HistorySteps,
+}
+
+impl HistorySteps {
+    fn empty() -> HistorySteps { return HistorySteps { storage: None, count: 0 } }
+
+    fn head(self) -> Option[HistoryStep] {
+        let storage = self.storage orelse { return None }
+        return storage.first()
+    }
+
+    fn pushed(self, tx: Transaction) -> HistorySteps {
+        let storage = Vec[HistoryStep].with_capacity(1)
+        storage.push(HistoryStep { tx: tx, rest: self })
+        return HistorySteps { storage: Some(storage), count: self.count + 1 }
+    }
+}
+
+fn next_intent(state: EngineState, timestamp_ms: u64) -> Result[IntentSeq, EngineErr] {
+    if let Some(previous) = state.timestamp_ms {
+        if timestamp_ms < previous { return Err(EngineErr.TimeWentBackwards(previous, timestamp_ms)) }
+    }
+    let raw = state.seq.raw.wrapping_add(1)
+    if raw == 0 { return Err(EngineErr.IntentSequenceExhausted) }
+    return Ok(IntentSeq { raw: raw })
+}
+
+pub fn apply(state: EngineState, tx: Transaction) -> Result[EngineState, EngineErr] {
+    let seq = try next_intent(state, tx.timestamp_ms)
+    let (frame, inverse) = try execute_transaction(state.frame, tx)
+    let delta = compute_block_delta(state.frame.document, frame.document)
+    let changed = !delta.is_empty() || !state.frame.ghosts.equals(frame.ghosts)
+    let mut next = state
+    next.frame = frame
+    next.seq = seq
+    next.timestamp_ms = Some(tx.timestamp_ms)
+    next.changes = delta
+    next.can_coalesce = changed
+    if changed {
+        next.undo_stack = record_history(state, tx, inverse)
+        next.redo_stack = Vec[HistoryEntry].create()
+    }
+    return Ok(next)
+}
+
+fn record_history(state: EngineState, tx: Transaction, inverse: Transaction) -> Vec[HistoryEntry] {
+    if state.config.capacity == 0 { return state.undo_stack }
+    if let Some(previous) = state.undo_entry() {
+        if state.can_coalesce && tx.group != None && tx.group == previous.group && tx.source == previous.source &&
+            state.config.coalesce_window_ms != 0 &&
+            tx.timestamp_ms - previous.last_timestamp_ms <= state.config.coalesce_window_ms {
+            let mut merged = previous
+            merged.inverses = previous.inverses.pushed(inverse)
+            merged.last_timestamp_ms = tx.timestamp_ms
+            return push_history(state.undo_stack, merged, state.config.capacity, true)
+        }
+    }
+    let entry = HistoryEntry {
+        source: tx.source, group: tx.group, first_timestamp_ms: tx.timestamp_ms, last_timestamp_ms: tx.timestamp_ms,
+        inverses: HistorySteps.empty().pushed(inverse),
+    }
+    return push_history(state.undo_stack, entry, state.config.capacity, false)
+}
+
+fn push_history(stack: Vec[HistoryEntry], entry: HistoryEntry, capacity: i64, replace_last: bool)
+    -> Vec[HistoryEntry] {
+    let stop = if replace_last { stack.len() - 1 } else { stack.len() }
+    let start = if stop >= capacity { stop - capacity + 1 } else { 0 }
+    let next = Vec[HistoryEntry].with_capacity(stop - start + 1)
+    let mut index = start
+    while index < stop {
+        next.push(stack[index])
+        index += 1
+    }
+    next.push(entry)
+    return next
+}
+
+fn drop_latest(stack: Vec[HistoryEntry]) -> Vec[HistoryEntry] {
+    let count = stack.len() - 1
+    let next = Vec[HistoryEntry].with_capacity(count)
+    let mut index = 0
+    while index < count {
+        next.push(stack[index])
+        index += 1
+    }
+    return next
+}
+
+pub fn undo(state: EngineState, source: UndoSource, timestamp_ms: u64) -> Result[EngineState, EngineErr] {
+    return travel_history(state, source, timestamp_ms, true)
+}
+
+pub fn redo(state: EngineState, source: UndoSource, timestamp_ms: u64) -> Result[EngineState, EngineErr] {
+    return travel_history(state, source, timestamp_ms, false)
+}
+
+fn travel_history(state: EngineState, source: UndoSource, timestamp_ms: u64, backwards: bool)
+    -> Result[EngineState, EngineErr] {
+    let seq = try next_intent(state, timestamp_ms)
+    let from = if backwards { state.undo_stack } else { state.redo_stack }
+    let opposite = if backwards { state.redo_stack } else { state.undo_stack }
+    let entry = from.last() orelse { return Err(if backwards { EngineErr.NoUndo } else { EngineErr.NoRedo }) }
+    let mut frame = state.frame
+    let mut remaining = entry.inverses
+    let mut reversed = HistorySteps.empty()
+    while let Some(step) = remaining.head() {
+        let (edited, inverse) = try execute_transaction(frame, step.tx)
+        frame = edited
+        reversed = reversed.pushed(inverse)
+        remaining = step.rest
+    }
+    let mut inverted = entry
+    inverted.inverses = reversed
+    let shortened = drop_latest(from)
+    let extended = push_history(opposite, inverted, state.config.capacity, false)
+    let mut next = state
+    next.undo_stack = if backwards { shortened } else { extended }
+    next.redo_stack = if backwards { extended } else { shortened }
+    next.frame = frame
+    next.seq = seq
+    next.timestamp_ms = Some(timestamp_ms)
+    next.can_coalesce = false
+    next.changes = compute_block_delta(state.frame.document, frame.document)
+    return Ok(next)
+}

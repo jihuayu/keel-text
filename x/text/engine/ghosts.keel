@@ -28,6 +28,13 @@ impl Ghosts {
         return items.get(index)
     }
 
+    pub fn equals(self, other: Ghosts) -> bool {
+        if self.items == other.items { return true }
+        let left = self.items orelse { return false }
+        let right = other.items orelse { return false }
+        return ghost_items_equal(left, right)
+    }
+
     // The visibility preference is a view query, so changing it needs no edit.
     pub fn visible_at(self, id: NodeId, mode: GhostMode, interaction: TextRange) -> Vec[NotationGhost] {
         let visible = Vec[NotationGhost].create()
