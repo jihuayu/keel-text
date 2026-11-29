@@ -12,6 +12,7 @@ test "Markdown consumes indented quote-like text and keeps parsing" { markdown_q
 test "Markdown preserves escaped table cells and normalized rich runs" { markdown_escaping() }
 
 test "Markdown preserves linked code spans and multiline code payloads" { markdown_linked_code() }
+test "Markdown keeps inline TeX opaque and round-trips its delimiters" { markdown_inline_math() }
 
 fn markdown_round_trip() {
     let source = "﻿---\r\ntitle: \"A 文\"\r\nlabels: [one, two]\r\n# keep this\r\n---\r\n\r\n" ++
@@ -112,10 +113,52 @@ fn markdown_linked_code() {
     assert_msg(document.equals(import_markdown(markdown)), "linked multiline code and marks round-trip")
 }
 
+fn markdown_inline_math() {
+    let escaped = import_markdown("$\\{x\\}$")
+    let formula = escaped.root(0) orelse { return assert_msg(false, "missing escaped formula") }
+    assert_eq(formula.inline().text(), "\\{x\\}")
+
+    let tex = "\\{x_y\\} + \\$5 \\\\ a &amp; b ** ] `"
+    let link = "https://example.test"
+    let source = "[**$" ++ tex ++ "$**](" ++ link ++ ")"
+    let document = import_markdown(source)
+    let paragraph = document.root(0) orelse { return assert_msg(false, "missing math paragraph") }
+    assert_eq(paragraph.inline().span_count(), 1)
+    let span = paragraph.inline().span(0) orelse { return assert_msg(false, "missing TeX span") }
+    assert_eq(span.text(), tex)
+    assert_msg(span.marks().equals(MarkSet.from_marks([Mark.InlineMath, Mark.Bold, Mark.Link(link)])),
+        "math retains the marks outside the delimiters")
+    assert_eq(export_markdown(document), source ++ "\n")
+
+    let markup = import_markdown("$x<i>y</i>$")
+    let safe = export_markdown(markup)
+    assert_msg(contains(safe, "x&lt;i&gt;y&lt;/i&gt;"), "literal markup in math stays escaped on export")
+    assert_msg(markup.equals(import_markdown(safe)), "escaped markup remains part of the formula")
+
+    let table = import_markdown("| head |\n| --- |\n| $a\\\\\\|b$ |")
+    let grid = table.root(0) orelse { return assert_msg(false, "missing math table") }
+    let cell = grid.child(1) orelse { return assert_msg(false, "missing math cell") }
+    assert_eq(cell.inline().text(), "a\\|b")
+    assert_msg(table.equals(import_markdown(export_markdown(table))), "escaped table pipes preserve TeX backslashes")
+
+    let marks = MarkSet.from_marks([Mark.InlineMath])
+    let payload = InlineSpan.create(" x$y\r\nz &amp; </span> \\", marks) orelse {
+        return assert_msg(false, "invalid math fixture")
+    }
+    let combined = InlineSpan.create("\\{x\\}", marks.with_mark(Mark.Code)) orelse {
+        return assert_msg(false, "invalid code and math fixture")
+    }
+    let block = Block.leaf(NodeId.create(1), BlockKind.Paragraph, InlineContent.create([payload, combined]))
+    let edge_cases = Document.create([block]) orelse { return assert_msg(false, "missing edge-case document") }
+    assert_msg(edge_cases.equals(import_markdown(export_markdown(edge_cases))),
+        "delimiter-sensitive payload and overlapping code mark round-trip")
+}
+
 fn main() {
     markdown_round_trip()
     markdown_recovery()
     markdown_quote_indentation()
     markdown_escaping()
     markdown_linked_code()
+    markdown_inline_math()
 }
