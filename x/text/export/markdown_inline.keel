@@ -425,8 +425,8 @@ impl InlineScan {
             }
             if open == 91 && byte == 36 {
                 if let Some(end) = self.math_end(text, offset) {
-                    // A candidate ending before a digit precedes a currency price.
-                    if !crosses_link_label(text, offset + 1, end) || !ascii_digit(at_byte(text, end + 1)) {
+                    // A digit-leading span across a link boundary is a currency price.
+                    if !crosses_link_label(text, offset + 1, end) || !ascii_digit(at_byte(text, offset + 1)) {
                         offset = end + 1
                         continue
                     }
