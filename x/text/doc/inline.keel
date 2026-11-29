@@ -109,7 +109,8 @@ impl InlineContent {
 
     // Return None for malformed UTF-8.
     pub fn plain(text: String) -> Option[InlineContent] {
-        let span = InlineSpan.create(text, MarkSet.empty()) orelse { return None }
+        if !is_valid_utf8(text) { return None }
+        let span = InlineSpan.from_valid_utf8(text, MarkSet.empty())
         return Some(InlineContent.create([span]))
     }
 
