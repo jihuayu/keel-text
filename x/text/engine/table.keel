@@ -41,7 +41,8 @@ fn edit_grid(frame: EditFrame, table: Block, rows: i64, cols: i64, edit: TableEd
             let cell = table.child(row * cols + col) orelse { return Err(invalid) }
             let range = TextRange { start: 0, end: cell.inline().byte_len() }
             let selection = map_text_replacement(frame.selection, cell.id(), range, content.byte_len())
-            replace_block(frame, cell, cell.with_inline(content), selection)
+            let result = try replace_block(frame, cell, cell.with_inline(content), selection)
+            Ok(result.with_ghosts(frame.ghosts.replacing(cell.id(), range, content.byte_len())))
         },
         TableEdit.SetCells(_) => Err(invalid),
     }
@@ -58,7 +59,8 @@ fn replace_grid(frame: EditFrame, table: Block, rows: i64, cols: i64, cells: Vec
         Ok(_) => selection,
         Err(_) => None,
     }
-    return replaced_block(frame, table, document, selection)
+    let result = try replaced_block(frame, table, document, selection)
+    return Ok(result.with_ghosts(frame.ghosts.retain_unchanged_inline(frame.document, document)))
 }
 
 fn resize_grid(frame: EditFrame, table: Block, rows: i64, cols: i64, row_axis: bool, offset: i64,

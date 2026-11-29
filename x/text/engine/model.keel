@@ -2,6 +2,9 @@
 
 package x.text.engine
 
+import ghosts
+import policy
+
 import std.collections.{Vec}
 import x.text.doc.{Block, BlockDelta, BlockKind, Document, InlineContent, Mark, NodeId, Selection, TextPosition}
 import x.text.rules.{TextRange}
@@ -16,6 +19,8 @@ pub enum EngineErr {
     MissingBlock(NodeId),
     InvalidRange(NodeId, TextRange),
     InvalidSelection,
+    InvalidText(NodeId),
+    StaleTextEdit(NodeId, TextRange),
     InvalidStructure(NodeId),
 }
 
@@ -27,6 +32,9 @@ pub enum TxStep {
     SetMark(NodeId, TextRange, Mark),
     ClearMark(NodeId, TextRange, Mark),
     SetSelection(Option[Selection]),
+    // Type over the given range, then collapse selection to the resulting caret.
+    TypeText(NodeId, TextRange, String, RulePolicy),
+    Backspace(NodeId, i64, RulePolicy),
     // A split retains the left block's children. Join takes adjacent siblings
     // in left-to-right order, retaining the left ID and appending right children.
     SplitBlock(NodeId, i64, NodeId),
@@ -46,6 +54,7 @@ pub type Step = TxStep
 pub struct BlockRestore {
     block: Block,
     selection: Option[Selection],
+    ghosts: Ghosts,
 }
 
 pub struct Transaction {
@@ -62,9 +71,10 @@ impl Transaction {
         return Transaction { steps: owned, source: source, timestamp_ms: timestamp_ms, group: None }
     }
 
-    pub fn with_group(mut self, group: u64) -> Transaction {
-        self.group = Some(group)
-        return self
+    pub fn with_group(self, group: u64) -> Transaction {
+        let mut next = self
+        next.group = Some(group)
+        return next
     }
 
     pub fn step_count(self) -> i64 { return self.steps.len() }
@@ -74,6 +84,7 @@ impl Transaction {
 pub struct Preview {
     pub document: Document,
     pub selection: Option[Selection],
+    pub ghosts: Ghosts,
     pub inverse: Transaction,
     pub delta: BlockDelta,
 }
@@ -83,6 +94,7 @@ pub type PreviewResult = Result[Preview, EngineErr]
 struct EditFrame {
     document: Document,
     selection: Option[Selection],
+    ghosts: Ghosts,
 }
 
 struct StepOutcome {
@@ -119,6 +131,7 @@ pub struct SiblingRestore {
     count: i64,
     blocks: Vec[Block],
     selection: Option[Selection],
+    ghosts: Ghosts,
 }
 
 fn get_block(document: Document, id: NodeId) -> Result[Block, EngineErr] {
@@ -145,9 +158,19 @@ fn replace_block(frame: EditFrame, before: Block, after: Block, selection: Optio
 fn replaced_block(frame: EditFrame, before: Block, document: Document, selection: Option[Selection])
     -> Result[StepOutcome, EngineErr] {
     return Ok(StepOutcome {
-        frame: EditFrame { document: document, selection: selection },
-        inverse: TxStep.RestoreBlock(BlockRestore { block: before, selection: frame.selection }),
+        frame: EditFrame { document: document, selection: selection, ghosts: frame.ghosts },
+        inverse: TxStep.RestoreBlock(BlockRestore {
+            block: before, selection: frame.selection, ghosts: frame.ghosts,
+        }),
     })
+}
+
+impl StepOutcome {
+    fn with_ghosts(self, ghosts: Ghosts) -> StepOutcome {
+        let mut next = self
+        next.frame.ghosts = ghosts
+        return next
+    }
 }
 
 fn map_replaced_position(position: TextPosition, id: NodeId, range: TextRange, length: i64) -> TextPosition {

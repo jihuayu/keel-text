@@ -83,7 +83,7 @@ fn splice(frame: EditFrame, parent: NodeId, start: i64, count: i64, blocks: []Bl
     defer inserted.destroy()
     for block in blocks { inserted.push(block) }
     return splice_siblings(frame, SiblingRestore {
-        parent: parent, start: start, count: count, blocks: inserted, selection: selection,
+        parent: parent, start: start, count: count, blocks: inserted, selection: selection, ghosts: frame.ghosts,
     })
 }
 
@@ -105,10 +105,10 @@ fn splice_siblings(frame: EditFrame, patch: SiblingRestore) -> Result[StepOutcom
     }
     try validate_selection(next, patch.selection)
     return Ok(StepOutcome {
-        frame: EditFrame { document: next, selection: patch.selection },
+        frame: EditFrame { document: next, selection: patch.selection, ghosts: patch.ghosts },
         inverse: TxStep.RestoreSiblings(SiblingRestore {
             parent: patch.parent, start: patch.start, count: patch.blocks.len(),
-            blocks: removed, selection: frame.selection,
+            blocks: removed, selection: frame.selection, ghosts: frame.ghosts,
         }),
     })
 }
@@ -172,9 +172,10 @@ fn split_block(frame: EditFrame, id: NodeId, offset: i64, new_id: NodeId) -> Res
         selection = Some(Selection.Text(split_position(anchor, id, offset, new_id),
             split_position(focus, id, offset, new_id)))
     }
-    return splice(frame, parent, index, 1, [
+    let result = try splice(frame, parent, index, 1, [
         block.with_inline(left), Block.leaf(new_id, block.kind(), right),
     ], selection)
+    return Ok(result.with_ghosts(frame.ghosts.splitting(id, new_id, offset)))
 }
 
 fn join_position(pos: TextPosition, left: NodeId, right: NodeId, offset: i64) -> TextPosition {
@@ -212,7 +213,8 @@ fn join_blocks(frame: EditFrame, left_id: NodeId, right_id: NodeId) -> Result[St
         Some(Selection.Node(id)) => Some(Selection.Node(if id.equals(right_id) { left_id } else { id })),
         _ => frame.selection,
     }
-    return splice(frame, parent, index, 2, [combined], selection)
+    let result = try splice(frame, parent, index, 2, [combined], selection)
+    return Ok(result.with_ghosts(frame.ghosts.joining(left_id, right_id, offset)))
 }
 
 fn indent_block(frame: EditFrame, id: NodeId) -> Result[StepOutcome, EngineErr] {

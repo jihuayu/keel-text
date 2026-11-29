@@ -3,12 +3,14 @@
 package x.text.engine
 
 import model
+import inline_edit
 import structure
 import table
+import typing_rules
 
 import std.collections.{Vec}
 import x.text.doc.{
-    Block, Document, InlineContent, InlineSpan, Mark, NodeId,
+    Block, Document, InlineContent, Mark, NodeId,
     Selection, compute_block_delta,
 }
 import x.text.rules.{TextRange}
@@ -25,8 +27,18 @@ pub fn preview(document: Document, tx: Transaction) -> PreviewResult {
 }
 
 pub fn preview_with_selection(document: Document, selection: Option[Selection], tx: Transaction) -> PreviewResult {
-    let mut frame = EditFrame { document: document, selection: selection }
-    try validate_selection(document, selection)
+    return preview_with_ghosts(document, selection, Ghosts.empty(), tx)
+}
+
+// Continue previewing an existing document and its notation snapshot.
+pub fn preview_with_ghosts(document: Document, selection: Option[Selection], ghosts: Ghosts,
+    tx: Transaction) -> PreviewResult {
+    return preview_frame(EditFrame { document: document, selection: selection, ghosts: ghosts }, tx)
+}
+
+fn preview_frame(initial: EditFrame, tx: Transaction) -> PreviewResult {
+    let mut frame = initial
+    try validate_selection(initial.document, initial.selection)
     let inverses = Vec[TxStep].with_capacity(tx.step_count())
     for step in tx.steps {
         let outcome = try step.execute(frame)
@@ -37,15 +49,15 @@ pub fn preview_with_selection(document: Document, selection: Option[Selection], 
     let mut inverse = tx
     inverse.steps = inverses
     return Ok(Preview {
-        document: frame.document, selection: frame.selection, inverse: inverse,
-        delta: compute_block_delta(document, frame.document),
+        document: frame.document, selection: frame.selection, ghosts: frame.ghosts, inverse: inverse,
+        delta: compute_block_delta(initial.document, frame.document),
     })
 }
 
 impl TxStep {
     pub fn invert(self, document: Document, selection: Option[Selection]) -> Result[TxStep, EngineErr] {
         try validate_selection(document, selection)
-        let outcome = try self.execute(EditFrame { document: document, selection: selection })
+        let outcome = try self.execute(EditFrame { document: document, selection: selection, ghosts: Ghosts.empty() })
         return Ok(outcome.inverse)
     }
 
@@ -53,9 +65,15 @@ impl TxStep {
         return match self {
             TxStep.ReplaceText(id, range, content) => {
                 let block = try get_block(frame.document, id)
-                let (left, _, right) = try split_range(block, range)
+                let (left, original, right) = try split_range(block, range)
                 let selection = map_text_replacement(frame.selection, id, range, content.byte_len())
-                replace_block(frame, block, block.with_inline(left.concat(content).concat(right)), selection)
+                let result = try replace_block(frame, block, block.with_inline(left.concat(content).concat(right)), selection)
+                let ghosts = if original.equals(content) {
+                    frame.ghosts
+                } else {
+                    frame.ghosts.replacing(id, range, content.byte_len())
+                }
+                Ok(result.with_ghosts(ghosts))
             },
             TxStep.ToggleMark(id, range, mark) => edit_mark(frame, id, range, mark, MarkEdit.Toggle),
             TxStep.SetMark(id, range, mark) => edit_mark(frame, id, range, mark, MarkEdit.Set),
@@ -63,10 +81,12 @@ impl TxStep {
             TxStep.SetSelection(selection) => {
                 try validate_selection(frame.document, selection)
                 Ok(StepOutcome {
-                    frame: EditFrame { document: frame.document, selection: selection },
+                    frame: EditFrame { document: frame.document, selection: selection, ghosts: frame.ghosts },
                     inverse: TxStep.SetSelection(frame.selection),
                 })
             },
+            TxStep.TypeText(id, range, typed, policy) => apply_typing_rules(frame, id, range, typed, policy),
+            TxStep.Backspace(id, caret, policy) => apply_backspace_rules(frame, id, caret, policy),
             TxStep.SplitBlock(id, offset, new_id) => split_block(frame, id, offset, new_id),
             TxStep.JoinBlocks(left, right) => join_blocks(frame, left, right),
             TxStep.IndentBlock(id) => indent_block(frame, id),
@@ -76,18 +96,11 @@ impl TxStep {
             TxStep.RestoreSiblings(restore) => splice_siblings(frame, restore),
             TxStep.RestoreBlock(restore) => {
                 let block = try get_block(frame.document, restore.block.id())
-                replace_block(frame, block, restore.block, restore.selection)
+                let result = try replace_block(frame, block, restore.block, restore.selection)
+                Ok(result.with_ghosts(restore.ghosts))
             },
         }
     }
-}
-
-fn split_range(block: Block, range: TextRange) -> Result[(InlineContent, InlineContent, InlineContent), EngineErr] {
-    let invalid = EngineErr.InvalidRange(block.id(), range)
-    if range.start > range.end { return Err(invalid) }
-    let (prefix, right) = block.inline().split_at_byte(range.end) orelse { return Err(invalid) }
-    let (left, middle) = prefix.split_at_byte(range.start) orelse { return Err(invalid) }
-    return Ok((left, middle, right))
 }
 
 enum MarkEdit {
@@ -110,15 +123,7 @@ fn edit_mark(frame: EditFrame, id: NodeId, range: TextRange, mark: Mark, edit: M
     let block = try get_block(frame.document, id)
     let (left, middle, right) = try split_range(block, range)
     let clear = edit == MarkEdit.Clear || (edit == MarkEdit.Toggle && all_marked(middle, mark))
-    let mut changed = InlineContent.empty()
-    let mut index = 0
-    while let Some(span) = middle.span(index) {
-        let marks = if clear { span.marks().without_mark(mark) } else { span.marks().with_mark(mark) }
-        let next = InlineSpan.create(span.text(), marks) orelse {
-            return Err(EngineErr.InvalidRange(id, range))
-        }
-        changed = changed.concat(InlineContent.create([next]))
-        index += 1
-    }
+    let changed = try mark_runs(middle, 0, middle.span_count(), id,
+        |marks| if clear { marks.without_mark(mark) } else { marks.with_mark(mark) })
     return replace_block(frame, block, block.with_inline(left.concat(changed).concat(right)), frame.selection)
 }
