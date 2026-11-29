@@ -157,6 +157,17 @@ fn test_typescript() {
     check_token(closed, finish, "// note", HighlightGroup.Comment)
     assert_msg(closed.out_state.same(initial), "template state did not reset")
 
+    let regex_source = "const check = `${/[{]/.test(value)}`;"
+    let regex = lex_line(Language.TypeScript, regex_source, initial) orelse {
+        assert_msg(false, "lex allocation failed")
+        return
+    }
+    defer regex.destroy()
+    check_partition(regex, regex_source)
+    check_token(regex, regex_source, "/[{]/", HighlightGroup.String)
+    check_token(regex, regex_source, "test", HighlightGroup.Fn)
+    assert_msg(regex.out_state.same(initial), "regex template state did not reset")
+
     let quote = lex_line(Language.TypeScript, "const path = \"part\\", initial) orelse {
         assert_msg(false, "lex allocation failed")
         return

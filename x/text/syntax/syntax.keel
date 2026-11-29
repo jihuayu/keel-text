@@ -482,6 +482,61 @@ fn word_end(text: LineText, start: i64, language: Language) -> i64 {
     return end
 }
 
+fn regex_can_follow(byte: i64) -> bool {
+    return match byte {
+        33 | 37 | 38 | 40 | 42 | 43 | 44 | 45 | 47 | 58 | 59 | 60 | 61 | 62 | 63 |
+        91 | 94 | 123 | 124 | 126 => true,
+        _ => false,
+    }
+}
+
+fn typescript_regex_start(text: LineText, start: i64) -> bool {
+    let mut prev = start - 1
+    while prev >= 0 && is_space(text.at(prev)) { prev -= 1 }
+    if prev < 0 { return true }
+    let byte = text.at(prev)
+    if regex_can_follow(byte) { return true }
+    if !is_word_byte(byte) { return false }
+    let mut word = prev
+    while word >= 0 && is_word_byte(text.at(word)) { word -= 1 }
+    return text.word_in(
+        word + 1,
+        prev + 1,
+        "return case throw typeof instanceof in of new delete void yield await do else",
+        false,
+    )
+}
+
+fn typescript_regex_end(text: LineText, start: i64) -> i64 {
+    let mut end = start + 1
+    let mut in_class = false
+    while end < text.size {
+        let byte = text.at(end)
+        if byte == BACKSLASH {
+            if end + 1 >= text.size { return -1 }
+            end = text.scalar_end(end + 1)
+            continue
+        }
+        if byte == 91 {
+            in_class = true
+            end += 1
+            continue
+        }
+        if byte == 93 && in_class {
+            in_class = false
+            end += 1
+            continue
+        }
+        if byte == 47 && !in_class {
+            end += 1
+            while end < text.size && is_word_byte(text.at(end)) { end += 1 }
+            return end
+        }
+        end += 1
+    }
+    return -1
+}
+
 fn word_group(
     text: LineText,
     start: i64,
@@ -929,6 +984,14 @@ impl Lexer {
         if (is_quote(byte) || byte == BACKTICK) && self.open_quote(byte) { return }
         if language == Language.Sql && byte == DOLLAR && self.sql_string(start) { return }
         if language == Language.Yaml && (byte == 124 || byte == 62) && self.yaml_block() { return }
+        if language == Language.TypeScript && self.state.template_depth > 0 && byte == 47 &&
+        typescript_regex_start(text, start) {
+            let end = typescript_regex_end(text, start)
+            if end > start {
+                self.take(end, HighlightGroup.String)
+                return
+            }
+        }
         if self.state.template_depth > 0 && (byte == LBRACE || byte == RBRACE) {
             let index = self.state.template_depth - 1
             if byte == LBRACE {
