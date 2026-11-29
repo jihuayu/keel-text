@@ -228,6 +228,11 @@ test "Markdown ordered list start and task checked state survive conversion" {
     let ordered_block = some(ordered.document.block(id))
     assert_eq(ordered_block.kind(), BlockKind.OrderedList(7))
     assert_eq(ordered_block.inline().text(), "")
+    let zero_doc = some(Document.create([paragraph(1, "0.")]))
+    let zero = success(preview(zero_doc, Transaction.create([
+        TxStep.TypeText(id, bytes(2, 2), " ", policy),
+    ], UndoSource.Human, 0)))
+    assert_eq(some(zero.document.block(id)).kind(), BlockKind.OrderedList(0))
 
     let bullet_doc = some(Document.create([paragraph(1, "-")]))
     let bullet = success(preview(bullet_doc, Transaction.create([

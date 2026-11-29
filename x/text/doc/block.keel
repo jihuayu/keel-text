@@ -11,7 +11,7 @@ pub enum BlockKind {
     MathBlock,
     Quote,
     BulletList,
-    // Incrementing list numbering starts at one; task items retain checked state.
+    // Ordered lists retain their nonnegative start; task items retain checked state.
     OrderedList(i64),
     TaskList(bool),
     ThematicBreak,
@@ -24,6 +24,7 @@ impl BlockKind {
     pub fn is_valid(self) -> bool {
         return match self {
             BlockKind.Heading(level) => level >= 1 && level <= 6,
+            BlockKind.OrderedList(start) => start >= 0,
             BlockKind.Table(rows, cols) => rows >= 0 && cols >= 0,
             _ => true,
         }
