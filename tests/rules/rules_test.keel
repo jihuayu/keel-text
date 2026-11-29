@@ -14,6 +14,7 @@ import x.text.rules.{
     auto_pair_backspace,
     auto_pair_input,
     default_auto_pairs,
+    grapheme_boundaries,
     markdown_input,
     markdown_task_input,
     smart_punctuation_input,
@@ -300,7 +301,33 @@ test "smart quotes follow prose context and one backspace restores straight quot
     assert_msg(smart_punctuation_input("\\", 1, "'", None) == None, "escaped quote")
 }
 
+fn assert_boundaries(actual: Vec[i64], expected: []i64) -> void {
+    assert_eq(actual.len(), expected.len)
+    let mut index = 0
+    while index < expected.len {
+        assert_eq(require(actual.get(index), "expected boundary"), expected[index])
+        index += 1
+    }
+}
+
+test "grapheme boundaries use byte offsets and keep combining marks and CRLF together" {
+    assert_boundaries(grapheme_boundaries(""), [0])
+    assert_boundaries(grapheme_boundaries("中é\r\nA"), [0, 3, 6, 8, 9])
+    assert_boundaries(grapheme_boundaries("a\0b"), [0, 1, 2, 3])
+    assert_boundaries(grapheme_boundaries("\ń"), [0, 1, 3])
+    assert_boundaries(grapheme_boundaries("葛󠄀"), [0, 7])
+}
+
+test "graphemes keep emoji sequences, flag pairs, Hangul and Indic conjuncts together" {
+    assert_boundaries(grapheme_boundaries("👩🏽‍💻!"), [0, 15, 16])
+    assert_boundaries(grapheme_boundaries("🇨🇳🇯🇵🇰"), [0, 8, 16, 20])
+    assert_boundaries(grapheme_boundaries("한한"), [0, 9, 12])
+    assert_boundaries(grapheme_boundaries("क्ष"), [0, 9])
+    assert_boundaries(grapheme_boundaries("कष"), [0, 3, 6])
+}
+
 fn main() -> void {
     let action = markdown("**keel**")
     assert_eq(action.edit.apply("**keel**") orelse "", "keel")
+    assert_boundaries(grapheme_boundaries("中é"), [0, 3, 6])
 }

@@ -1,0 +1,71 @@
+//! Shared UTF-8 decoding and lookup for Unicode character properties.
+
+package x.text.rules
+
+import std.text.{byte_at}
+
+struct Utf8Scalar {
+    code: i64,
+    width: i64,
+}
+
+// Treat an ill-formed byte as a single unclassified scalar.
+fn scalar_at(text: String, offset: i64) -> Utf8Scalar {
+    let first = byte_at(text, offset)
+    if first >= 0 && first < 128 {
+        return Utf8Scalar { code: first, width: 1 }
+    }
+    let invalid = Utf8Scalar { code: -1, width: 1 }
+    if first < 194 || first > 244 {
+        return invalid
+    }
+    let width = if first < 224 { 2 } else if first < 240 { 3 } else { 4 }
+    let mut code = first & (127 >> width)
+    let mut index = 1
+    while index < width {
+        let next = byte_at(text, offset + index)
+        if next < 128 || next > 191 {
+            return invalid
+        }
+        code = code * 64 + next - 128
+        index += 1
+    }
+    if (width == 3 && code < 2048) || (width == 4 && code < 65536) ||
+    (code >= 55296 && code <= 57343) || code > 1114111 {
+        return invalid
+    }
+    return Utf8Scalar { code: code, width: width }
+}
+
+fn property_digit(byte: i64) -> i64 {
+    return if byte <= 57 { byte - 48 } else { byte - 65 + 10 }
+}
+
+fn property_bound(table: String, offset: i64) -> i64 {
+    let mut value = 0
+    let mut index = offset
+    while index < offset + 6 {
+        value = value * 16 + property_digit(byte_at(table, index))
+        index += 1
+    }
+    return value
+}
+
+// Each record is "XXXXXX-YYYYYY V " with inclusive hexadecimal bounds and
+// one base-36 property value. Ranges are sorted and disjoint. Gaps return 0.
+fn unicode_property(table: String, code: i64) -> i64 {
+    let mut low = 0
+    let mut high = table.len() / 16
+    while low < high {
+        let mid = (low + high) / 2
+        let record = mid * 16
+        if code < property_bound(table, record) {
+            high = mid
+        } else if code > property_bound(table, record + 7) {
+            low = mid + 1
+        } else {
+            return property_digit(byte_at(table, record + 14))
+        }
+    }
+    return 0
+}

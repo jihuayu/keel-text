@@ -2,6 +2,7 @@
 
 package x.text.rules
 
+import grapheme
 import typing
 
 import std.collections.{Vec}
