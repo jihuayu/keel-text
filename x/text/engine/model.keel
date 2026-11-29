@@ -83,7 +83,8 @@ impl Transaction {
     }
 
     // A transaction owns its step vector. apply retains an independent copy in
-    // the intent log, so callers may destroy it after apply returns.
+    // the intent log. Callers must destroy it after apply returns, including on error;
+    // temporary transactions must first be bound or passed to an owning helper.
     pub fn destroy(self) -> void {
         self.steps.destroy()
     }

@@ -18,6 +18,12 @@ fn insertion(id: NodeId, offset: i64, string: String, source: UndoSource, time: 
     return Transaction.create([TxStep.ReplaceText(id, bytes(offset, offset), plain(string))], source, time)
 }
 
+// Take ownership of a temporary transaction while apply borrows it.
+fn apply_owned(state: EngineState, tx: Transaction) -> Result[EngineState, EngineErr] {
+    defer tx.destroy()
+    return apply(state, tx)
+}
+
 extern "c" fn keel_rt_audit_live_handles() -> i64
 
 fn assert_same_delta(left: BlockDelta, right: BlockDelta) -> void {
@@ -48,6 +54,7 @@ test "apply equals preview and round-trips a mixed transaction with notation and
         TxStep.SetSelection(Some(Selection.CellGrid(table, 1, 0, 0, 0))),
     ], UndoSource.Human, 5)
 
+    defer tx.destroy()
     let proposal = success(start.preview(tx))
     let edited = success(apply(start, tx))
     assert_msg(edited.document().equals(proposal.document), "apply shares preview semantics")
@@ -78,9 +85,9 @@ test "coalescing honors group, source identity, window and the last edit timesta
     let id = NodeId.create(1)
     let doc = some(Document.create([paragraph(1, "")]))
     let start = success(EngineState.create(doc, None, history_config(16, 10)))
-    let one = success(apply(start, insertion(id, 0, "a", UndoSource.Human, 0).with_group(1)))
-    let two = success(apply(one, insertion(id, 1, "b", UndoSource.Human, 10).with_group(1)))
-    let three = success(apply(two, insertion(id, 2, "c", UndoSource.Human, 20).with_group(1)))
+    let one = success(apply_owned(start, insertion(id, 0, "a", UndoSource.Human, 0).with_group(1)))
+    let two = success(apply_owned(one, insertion(id, 1, "b", UndoSource.Human, 10).with_group(1)))
+    let three = success(apply_owned(two, insertion(id, 2, "c", UndoSource.Human, 20).with_group(1)))
     assert_eq(three.undo_depth(), 1)
     let entry = some(three.undo_entry())
     assert_eq(entry.transaction_count(), 3)
@@ -88,14 +95,14 @@ test "coalescing honors group, source identity, window and the last edit timesta
     assert_eq(entry.last_timestamp_ms, 20)
     assert_eq(some(one.undo_entry()).transaction_count(), 1)
 
-    let agent = success(apply(three, insertion(id, 3, "d", UndoSource.Agent("one"), 20).with_group(1)))
-    let agent_two = success(apply(agent, insertion(id, 4, "e", UndoSource.Agent("one"), 21).with_group(1)))
-    let other_agent = success(apply(agent_two, insertion(id, 5, "f", UndoSource.Agent("two"), 21).with_group(1)))
-    let system = success(apply(other_agent, insertion(id, 6, "g", UndoSource.System, 21).with_group(1)))
-    let late = success(apply(system, insertion(id, 7, "h", UndoSource.System, 32).with_group(1)))
-    let different_group = success(apply(late, insertion(id, 8, "i", UndoSource.System, 32).with_group(2)))
-    let ungrouped = success(apply(different_group, insertion(id, 9, "j", UndoSource.System, 32)))
-    let ungrouped_again = success(apply(ungrouped, insertion(id, 10, "k", UndoSource.System, 32)))
+    let agent = success(apply_owned(three, insertion(id, 3, "d", UndoSource.Agent("one"), 20).with_group(1)))
+    let agent_two = success(apply_owned(agent, insertion(id, 4, "e", UndoSource.Agent("one"), 21).with_group(1)))
+    let other_agent = success(apply_owned(agent_two, insertion(id, 5, "f", UndoSource.Agent("two"), 21).with_group(1)))
+    let system = success(apply_owned(other_agent, insertion(id, 6, "g", UndoSource.System, 21).with_group(1)))
+    let late = success(apply_owned(system, insertion(id, 7, "h", UndoSource.System, 32).with_group(1)))
+    let different_group = success(apply_owned(late, insertion(id, 8, "i", UndoSource.System, 32).with_group(2)))
+    let ungrouped = success(apply_owned(different_group, insertion(id, 9, "j", UndoSource.System, 32)))
+    let ungrouped_again = success(apply_owned(ungrouped, insertion(id, 10, "k", UndoSource.System, 32)))
     assert_eq(agent_two.undo_depth(), 2)
     assert_eq(some(agent_two.undo_entry()).transaction_count(), 2)
     assert_eq(ungrouped_again.undo_depth(), 8)
@@ -113,23 +120,23 @@ test "history capacity evicts the oldest group and new edits open a branch" {
     let id = NodeId.create(1)
     let doc = some(Document.create([paragraph(1, "")]))
     let start = success(EngineState.create(doc, None, history_config(2, 0)))
-    let one = success(apply(start, insertion(id, 0, "a", UndoSource.Human, 0).with_group(1)))
-    let two = success(apply(one, insertion(id, 1, "b", UndoSource.Human, 0).with_group(1)))
-    let three = success(apply(two, insertion(id, 2, "c", UndoSource.Human, 0).with_group(1)))
+    let one = success(apply_owned(start, insertion(id, 0, "a", UndoSource.Human, 0).with_group(1)))
+    let two = success(apply_owned(one, insertion(id, 1, "b", UndoSource.Human, 0).with_group(1)))
+    let three = success(apply_owned(two, insertion(id, 2, "c", UndoSource.Human, 0).with_group(1)))
     assert_eq(three.undo_depth(), 2)
     let step = success(undo(three, UndoSource.Human, 1))
     let last = success(undo(step, UndoSource.Human, 1))
     assert_msg(last.document().equals(one.document()), "oldest group was evicted")
     assert_eq(last.redo_depth(), 2)
 
-    let moved = success(apply(last, Transaction.create([
+    let moved = success(apply_owned(last, Transaction.create([
         TxStep.SetSelection(Some(caret(id, 1))),
     ], UndoSource.Human, 1)))
     assert_eq(moved.undo_depth(), 0)
     assert_eq(moved.redo_depth(), 2)
     assert_msg(moved.delta().is_empty(), "selection-only intent has an empty document delta")
 
-    let fork = success(apply(moved, insertion(id, 1, "z", UndoSource.Human, 1)))
+    let fork = success(apply_owned(moved, insertion(id, 1, "z", UndoSource.Human, 1)))
     assert_eq(fork.redo_depth(), 0)
     assert_eq(some(fork.document().block(id)).inline().text(), "az")
     assert_eq(last.redo_depth(), 2)
@@ -143,22 +150,23 @@ test "selection-only intents break groups and failures preserve the source state
     let id = NodeId.create(1)
     let doc = some(Document.create([paragraph(1, "")]))
     let start = success(EngineState.create(doc, None, history_config(4, 20)))
-    let one = success(apply(start, insertion(id, 0, "a", UndoSource.Human, 10).with_group(1)))
-    let moved = success(apply(one, Transaction.create([
+    let one = success(apply_owned(start, insertion(id, 0, "a", UndoSource.Human, 10).with_group(1)))
+    let moved = success(apply_owned(one, Transaction.create([
         TxStep.SetSelection(Some(caret(id, 1))),
     ], UndoSource.Agent("cursor"), 11)))
-    let two = success(apply(moved, insertion(id, 1, "b", UndoSource.Human, 12).with_group(1)))
+    let two = success(apply_owned(moved, insertion(id, 1, "b", UndoSource.Human, 12).with_group(1)))
     assert_eq(two.undo_depth(), 2)
     assert_eq(two.intent_seq().raw, 3)
     let invalid = Transaction.create([
         TxStep.ReplaceText(id, bytes(2, 2), plain("x")),
         TxStep.SetSelection(Some(caret(id, 99))),
     ], UndoSource.Human, 13)
+    defer invalid.destroy()
     match apply(two, invalid) {
         Err(EngineErr.InvalidSelection) => {},
         _ => { assert_msg(false, "reject invalid multi-step transaction") },
     }
-    match apply(two, insertion(id, 2, "x", UndoSource.Human, 11)) {
+    match apply_owned(two, insertion(id, 2, "x", UndoSource.Human, 11)) {
         Err(EngineErr.TimeWentBackwards(12, 11)) => {},
         _ => { assert_msg(false, "reject backward time") },
     }
@@ -166,7 +174,7 @@ test "selection-only intents break groups and failures preserve the source state
     assert_eq(some(two.document().block(id)).inline().text(), "ab")
 
     let disabled = success(EngineState.create(doc, None, history_config(0, 100)))
-    let edited = success(apply(disabled, insertion(id, 0, "a", UndoSource.Human, 0).with_group(1)))
+    let edited = success(apply_owned(disabled, insertion(id, 0, "a", UndoSource.Human, 0).with_group(1)))
     assert_eq(edited.intent_seq().raw, 1)
     assert_eq(edited.undo_depth(), 0)
     match undo(edited, UndoSource.Human, 1) {
@@ -181,6 +189,7 @@ test "selection-only applies release unretained inverse vectors" {
     let start = success(EngineState.create(doc, None, history_config(4, 100)))
     let disabled = success(EngineState.create(doc, None, history_config(0, 100)))
     let move_tx = Transaction.create([TxStep.SetSelection(Some(caret(id, 2)))], UndoSource.Human, 0)
+    defer move_tx.destroy()
     let before = unsafe { keel_rt_audit_live_handles() }
     let moved = success(apply(start, move_tx))
     let after = unsafe { keel_rt_audit_live_handles() }
@@ -196,11 +205,34 @@ test "selection-only applies release unretained inverse vectors" {
 
     let zero_edits = success(EngineState.create(doc, None, history_config(0, 0)))
     let edit = insertion(id, 0, "x", UndoSource.Human, 1)
+    defer edit.destroy()
     let zero_before = unsafe { keel_rt_audit_live_handles() }
     let zero_state = success(apply(zero_edits, edit))
     let zero_after = unsafe { keel_rt_audit_live_handles() }
     assert_eq(zero_after - zero_before, 8)
     assert_eq(zero_state.undo_depth(), 0)
+}
+
+test "temporary transactions are released on success and failure" {
+    let id = NodeId.create(1)
+    let doc = some(Document.create([paragraph(1, "")]))
+    let start = success(EngineState.create(doc, None, history_config(0, 0)))
+    let before = unsafe { keel_rt_audit_live_handles() }
+    let moved = success(apply_owned(start, Transaction.create([
+        TxStep.SetSelection(Some(caret(id, 0))),
+    ], UndoSource.Human, 1)))
+    let after = unsafe { keel_rt_audit_live_handles() }
+    // Only the persistent intent log's three handles remain.
+    assert_eq(after - before, 3)
+    let failed_before = unsafe { keel_rt_audit_live_handles() }
+    match apply_owned(moved, Transaction.create([TxStep.SetSelection(None)], UndoSource.Human, 0)) {
+        Err(EngineErr.TimeWentBackwards(1, 0)) => {},
+        _ => { assert_msg(false, "reject backward time") },
+    }
+    let failed_after = unsafe { keel_rt_audit_live_handles() }
+    assert_eq(failed_after - failed_before, 0)
+    let reconstructed = success(replay(start, moved.intent_log()))
+    assert_msg(reconstructed.checkpoint().equals(moved.checkpoint()), "released temporary remains replayable")
 }
 
 test "transaction_destroy_preserves_intent_replay" {

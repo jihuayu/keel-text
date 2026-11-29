@@ -7,7 +7,7 @@ import history_test
 import x.text.doc.{BlockKind, Document, NodeId, Selection}
 import x.text.engine.{
     BlockList, EngineErr, EngineState, IntentCommand, IntentLog, ReplayErr, RulePolicy,
-    TableEdit, Transaction, TxStep, UndoSource, apply, redo, replay, replay_entry, undo,
+    TableEdit, Transaction, TxStep, UndoSource, redo, replay, replay_entry, undo,
 }
 
 // The engine accepts the same now_ms() reading as the UI SeekableClock.
@@ -30,14 +30,14 @@ fn record_replay_fixture(initial: EngineState) -> EngineState {
     let id = NodeId.create(1)
     let table = NodeId.create(9)
     let mut clock = ReplayClock { milliseconds: 200 }
-    let mut state = success(apply(initial, Transaction.create([
+    let mut state = success(apply_owned(initial, Transaction.create([
         TxStep.TypeText(id, bytes(1, 1), " ", RulePolicy.standard()),
     ], UndoSource.Human, clock.now_ms()).with_group(7)))
     clock.advance(10)
-    state = success(apply(state, Transaction.create([
+    state = success(apply_owned(state, Transaction.create([
         TxStep.TypeText(id, bytes(0, 0), "中A #计划", RulePolicy.standard()),
     ], UndoSource.Human, clock.now_ms()).with_group(7)))
-    state = success(apply(state, Transaction.create([
+    state = success(apply_owned(state, Transaction.create([
         TxStep.EditTable(table, TableEdit.InsertColumn(0, BlockList.create([paragraph(11, "agent")]))),
         TxStep.SetSelection(Some(Selection.CellGrid(table, 0, 1, 0, 0))),
     ], UndoSource.Agent("editor"), clock.now_ms()).with_group(7)))
@@ -46,7 +46,7 @@ fn record_replay_fixture(initial: EngineState) -> EngineState {
     clock.advance(1)
     state = success(redo(state, UndoSource.System, clock.now_ms()))
     clock.advance(8)
-    return success(apply(state, Transaction.create([
+    return success(apply_owned(state, Transaction.create([
         TxStep.SetSelection(Some(caret(id, 0))),
     ], UndoSource.Human, clock.now_ms())))
 }
@@ -169,7 +169,7 @@ fn verify_collision() {
     let id = NodeId.create(1)
     let document = some(Document.create([paragraph(1, "")]))
     let initial = success(EngineState.create(document, None, history_config(1, 0)))
-    let edited = success(apply(initial, Transaction.create([
+    let edited = success(apply_owned(initial, Transaction.create([
         TxStep.SetBlockKind(id, BlockKind.Table(0, 0)),
     ], UndoSource.System, 0)))
     let collision = some(Document.create([
@@ -189,7 +189,7 @@ fn divergent_history_state(initial: String) -> EngineState {
     let id = NodeId.create(1)
     let document = some(Document.create([paragraph(1, initial)]))
     let start = success(EngineState.create(document, None, history_config(4, 0)))
-    return success(apply(start, Transaction.create([
+    return success(apply_owned(start, Transaction.create([
         TxStep.ReplaceText(id, bytes(0, 1), plain("z")),
     ], UndoSource.Human, 20)))
 }
@@ -200,7 +200,7 @@ fn verify_history_contents() {
     let right = divergent_history_state("b")
     assert_msg(left.document().equals(right.document()), "fixture documents converge")
     assert_msg(!left.checkpoint().equals(right.checkpoint()), "checkpoint includes inverse history contents")
-    let suffix = success(apply(left, Transaction.create([
+    let suffix = success(apply_owned(left, Transaction.create([
         TxStep.SetSelection(Some(caret(id, 0))),
     ], UndoSource.Human, 21)))
     let entry = some(suffix.intent_log().latest())
