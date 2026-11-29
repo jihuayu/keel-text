@@ -5,9 +5,6 @@ package x.text.doc
 import std.collections.{HashMap, Vec}
 import std.mem.{ArenaMgr}
 
-// Validation scratch grows on demand and is freed before the index is written.
-const INDEX_SCRATCH_BUDGET: i64 = 9223372036854775807
-
 struct IndexedBlock {
     block: Block,
     parent: NodeId,
@@ -127,7 +124,7 @@ impl BlockIndex {
     fn can_add_subtree(self, root: Block) -> bool {
         if let Some(_) = self.get(root.id()) { return false }
         if root.child_count() == 0 { return true }
-        let scratch = ArenaMgr.create(INDEX_SCRATCH_BUDGET)
+        let scratch = ArenaMgr.create(SCRATCH_ARENA_BUDGET)
         defer scratch.destroy()
         return with (mem: scratch) {
             self.validate_subtree(root, HashMap[u64, bool].create())

@@ -149,7 +149,7 @@ impl Document {
 fn validate_roots(index: BlockIndex, roots: []Block) -> bool {
     if roots.len == 0 { return true }
     if roots.len == 1 { return index.can_add_subtree(roots[0]) }
-    let scratch = ArenaMgr.create(INDEX_SCRATCH_BUDGET)
+    let scratch = ArenaMgr.create(SCRATCH_ARENA_BUDGET)
     defer scratch.destroy()
     with (mem: scratch) {
         let ids = HashMap[u64, bool].with_capacity(roots.len)
@@ -162,7 +162,7 @@ fn validate_roots(index: BlockIndex, roots: []Block) -> bool {
 
 fn validate_child_edits(index: BlockIndex, before: Block, after: Block, removed: Vec[Block],
     added: Vec[IndexedBlock], updated: Vec[IndexedBlock]) -> bool {
-    let scratch = ArenaMgr.create(INDEX_SCRATCH_BUDGET)
+    let scratch = ArenaMgr.create(SCRATCH_ARENA_BUDGET)
     defer scratch.destroy()
     with (mem: scratch) {
         collect_child_edits(before, after, removed, added, updated)

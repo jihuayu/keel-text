@@ -3,6 +3,7 @@
 package x.text.doc
 
 import std.collections.{Vec}
+import std.mem.{ArenaMgr}
 import inline
 import block
 import index
@@ -12,6 +13,9 @@ import delta
 
 const FNV_OFFSET: u64 = 14695981039346656037
 const FNV_PRIME: u64 = 1099511628211
+
+// Scratch arenas grow on demand and are destroyed after each operation.
+const SCRATCH_ARENA_BUDGET: i64 = 9223372036854775807
 
 @pure
 fn mix_hash(hash: u64, value: u64) -> u64 {
@@ -394,20 +398,28 @@ impl MarkInterner {
     }
 
     pub fn intern(mut self, marks: []Mark) -> MarkSet {
-        let candidate = MarkSet.from_marks(marks)
-        let mut index = 0
-        while index < self.entries.len() {
-            let current = self.entries.get(index) orelse MarkSet.empty()
-            if current.equals(candidate) {
-                return current
-            }
-            index += 1
-        }
-        self.entries.push(candidate)
-        return candidate
+        let scratch = ArenaMgr.create(SCRATCH_ARENA_BUDGET)
+        defer scratch.destroy()
+        let candidate = with (mem: scratch) { MarkSet.from_marks(marks) }
+        return self.intern_candidate(candidate)
     }
 
     pub fn intern_mark(mut self, mark: Mark) -> MarkSet {
-        return self.intern([mark])
+        let scratch = ArenaMgr.create(SCRATCH_ARENA_BUDGET)
+        defer scratch.destroy()
+        let candidate = with (mem: scratch) { MarkSet.single(mark) }
+        return self.intern_candidate(candidate)
+    }
+
+    fn intern_candidate(self, candidate: MarkSet) -> MarkSet {
+        for current in self.entries {
+            if current.equals(candidate) {
+                return current
+            }
+        }
+        // The payload strings come from the input marks. Only the vectors need copying.
+        let entry = MarkSet { bits: candidate.bits, links: candidate.links.clone(), tags: candidate.tags.clone() }
+        self.entries.push(entry)
+        return entry
     }
 }

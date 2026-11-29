@@ -72,6 +72,31 @@ fn check_mark_interning() {
     assert_msg(!first.equals(third), "different sets")
 }
 
+test "mark interner hits leave the pool arena unchanged" { check_mark_interner_allocations() }
+
+fn check_mark_interner_allocations() {
+    let arena = ArenaMgr.create(64 * 1024)
+    defer arena.destroy()
+    with (mem: arena) {
+        let mut interner = MarkInterner.create()
+        let bold = interner.intern_mark(Mark.Bold)
+        let original = interner.intern([Mark.Bold, Mark.Link("b"), Mark.Link("a"), Mark.InlineTag("topic")])
+        let reordered = [Mark.Link("a"), Mark.InlineTag("topic"), Mark.Bold, Mark.Link("b"), Mark.Link("a")]
+        let reordered_marks = reordered[..]
+        let used = arena.used()
+
+        let mut attempt = 0
+        while attempt < 32 {
+            assert_msg(interner.intern_mark(Mark.Bold).equals(bold), "reuse the simple set")
+            assert_msg(arena.used() == used, "simple hit preserves the pool arena usage")
+            assert_msg(interner.intern(reordered_marks).equals(original), "reuse the canonical payload set")
+            assert_msg(arena.used() == used, "payload hit preserves the pool arena usage")
+            attempt += 1
+        }
+        assert_eq(interner.len(), 2)
+    }
+}
+
 test "stable string hashes are deterministic" { check_string_hashes() }
 
 fn check_string_hashes() {
@@ -638,6 +663,7 @@ fn main() {
     check_node_ids()
     check_canonical_mark_sets()
     check_mark_interning()
+    check_mark_interner_allocations()
     check_string_hashes()
     check_node_id_exhaustion()
     check_mark_snapshot_isolation()
