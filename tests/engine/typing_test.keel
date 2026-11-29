@@ -174,9 +174,13 @@ test "CJK Latin spacing waits for a pending inline code span to close" {
         TxStep.TypeText(id, bytes(1, 1), "中", policy),
     ], UndoSource.Human, 1)))
     assert_eq(some(second.document.block(id)).inline().text(), "`中")
-    let closed = success(preview(second.document, Transaction.create([
-        TxStep.TypeText(id, bytes(4, 4), "A`", policy),
+    let third = success(preview(second.document, Transaction.create([
+        TxStep.TypeText(id, bytes(4, 4), "A", policy),
     ], UndoSource.Human, 2)))
+    assert_eq(some(third.document.block(id)).inline().text(), "`中A")
+    let closed = success(preview(third.document, Transaction.create([
+        TxStep.TypeText(id, bytes(5, 5), "`", policy),
+    ], UndoSource.Human, 3)))
     let inline = some(closed.document.block(id)).inline()
     assert_eq(inline.text(), "中A")
     assert_eq(inline.span_count(), 1)

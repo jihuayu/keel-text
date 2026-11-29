@@ -82,6 +82,12 @@ impl Transaction {
         return next
     }
 
+    // Transactions own their step vector. Callers disposing a transaction
+    // that will not be retained by history must release it explicitly.
+    pub fn destroy(self) -> void {
+        self.steps.destroy()
+    }
+
     pub fn step_count(self) -> i64 { return self.steps.len() }
     pub fn step(self, index: i64) -> Option[TxStep] { return self.steps.get(index) }
 }

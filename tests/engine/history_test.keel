@@ -4,6 +4,7 @@ package tests.engine
 
 import core_test
 
+import std.collections.{Vec}
 import x.text.doc.{BlockDelta, BlockKind, Document, Mark, NodeId, Selection}
 import x.text.engine.{
     BlockList, EngineErr, EngineState, HistoryConfig, RulePolicy, TableEdit, Transaction, TxStep,
@@ -17,6 +18,8 @@ fn history_config(capacity: i64, window: u64) -> HistoryConfig {
 fn insertion(id: NodeId, offset: i64, string: String, source: UndoSource, time: u64) -> Transaction {
     return Transaction.create([TxStep.ReplaceText(id, bytes(offset, offset), plain(string))], source, time)
 }
+
+extern "c" fn keel_rt_audit_live_handles() -> i64
 
 fn assert_same_delta(left: BlockDelta, right: BlockDelta) -> void {
     assert_eq(left.len(), right.len())
@@ -171,4 +174,33 @@ test "selection-only intents break groups and failures preserve the source state
         Err(EngineErr.NoUndo) => {},
         _ => { assert_msg(false, "zero capacity disables undo") },
     }
+}
+
+test "selection-only applies release unretained inverse vectors" {
+    let id = NodeId.create(1)
+    let doc = some(Document.create([paragraph(1, "selection history")]))
+    let start = success(EngineState.create(doc, None, history_config(4, 100)))
+    let disabled = success(EngineState.create(doc, None, history_config(0, 100)))
+    let move_tx = Transaction.create([TxStep.SetSelection(Some(caret(id, 2)))], UndoSource.Human, 0)
+    let before = unsafe { keel_rt_audit_live_handles() }
+    let moved = success(apply(start, move_tx))
+    let after = unsafe { keel_rt_audit_live_handles() }
+    // The persistent intent log retains exactly two step handles here. The
+    // unretained one-step inverse vector would make this three.
+    assert_eq(after - before, 2)
+    assert_eq(moved.undo_depth(), 0)
+
+    let disabled_before = unsafe { keel_rt_audit_live_handles() }
+    let disabled_state = success(apply(disabled, move_tx))
+    let disabled_after = unsafe { keel_rt_audit_live_handles() }
+    assert_eq(disabled_after - disabled_before, 2)
+    assert_eq(disabled_state.undo_depth(), 0)
+
+    let zero_edits = success(EngineState.create(doc, None, history_config(0, 0)))
+    let edit = insertion(id, 0, "x", UndoSource.Human, 1)
+    let zero_before = unsafe { keel_rt_audit_live_handles() }
+    let zero_state = success(apply(zero_edits, edit))
+    let zero_after = unsafe { keel_rt_audit_live_handles() }
+    assert_eq(zero_after - zero_before, 7)
+    assert_eq(zero_state.undo_depth(), 0)
 }

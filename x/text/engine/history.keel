@@ -372,8 +372,14 @@ pub fn apply(state: EngineState, tx: Transaction) -> Result[EngineState, EngineE
     next.can_coalesce = changed && tx.group != None &&
         state.config.capacity > 0 && state.config.coalesce_window_ms != 0
     if changed {
-        next.undo_stack = record_history(state, tx, inverse)
         next.redo_stack = Vec[HistoryEntry].create()
+        if state.config.capacity > 0 {
+            next.undo_stack = record_history(state, tx, inverse)
+        } else {
+            inverse.destroy()
+        }
+    } else {
+        inverse.destroy()
     }
     return Ok(record_intent(state, next, seq, tx.source, tx.timestamp_ms, IntentCommand.Apply(tx)))
 }
