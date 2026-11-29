@@ -21,6 +21,11 @@ fn is_utf8_boundary(text: String, offset: i64) -> bool {
 // Return None for malformed UTF-8, an out-of-range offset, or an offset inside a scalar.
 pub fn utf8_to_utf16_offset(text: String, byte_offset: i64) -> Option[i64] {
     if !is_utf8_boundary(text, byte_offset) || !is_valid_utf8(text) { return None }
+    return Some(count_utf16_units(text, byte_offset))
+}
+
+// Count up to a scalar boundary in validated UTF-8.
+fn count_utf16_units(text: String, byte_offset: i64) -> i64 {
     let mut bytes = 0
     let mut units = 0
     while bytes < byte_offset {
@@ -28,7 +33,7 @@ pub fn utf8_to_utf16_offset(text: String, byte_offset: i64) -> Option[i64] {
         units += if width == 4 { 2 } else { 1 }
         bytes += width
     }
-    return Some(units)
+    return units
 }
 
 // Return None for malformed UTF-8, an out-of-range offset, or an offset inside a surrogate pair.
@@ -52,12 +57,17 @@ pub struct InlineSpan {
 }
 
 impl InlineSpan {
-    pub fn create(text: String, marks: MarkSet) -> InlineSpan {
-        let units = utf8_to_utf16_offset(text, text.len) orelse 0
+    // Return None for malformed UTF-8.
+    pub fn create(text: String, marks: MarkSet) -> Option[InlineSpan] {
+        if !is_valid_utf8(text) { return None }
+        return Some(InlineSpan.from_valid_utf8(text, marks))
+    }
+
+    fn from_valid_utf8(text: String, marks: MarkSet) -> InlineSpan {
         return InlineSpan {
             text: text,
             marks: marks,
-            utf16_units: units,
+            utf16_units: count_utf16_units(text, text.len),
             structural_hash: mix_hash(stable_hash_string(text), marks.hash()),
         }
     }
@@ -97,8 +107,10 @@ impl InlineContent {
         return InlineContent.from_normalized(Vec[InlineSpan].create())
     }
 
-    pub fn plain(text: String) -> InlineContent {
-        return InlineContent.create([InlineSpan.create(text, MarkSet.empty())])
+    // Return None for malformed UTF-8.
+    pub fn plain(text: String) -> Option[InlineContent] {
+        let span = InlineSpan.create(text, MarkSet.empty()) orelse { return None }
+        return Some(InlineContent.create([span]))
     }
 
     pub fn create(spans: []InlineSpan) -> InlineContent {
@@ -170,7 +182,7 @@ impl InlineContent {
         let right = other.spans[0]
         let mut index = 0
         if left.marks().equals(right.marks()) {
-            spans.set(spans.len() - 1, InlineSpan.create(left.text() ++ right.text(), left.marks()))
+            spans.set(spans.len() - 1, InlineSpan.from_valid_utf8(left.text() ++ right.text(), left.marks()))
             index = 1
         }
         while index < other.span_count() {
@@ -233,8 +245,8 @@ impl InlineContent {
                     right.destroy()
                     return None
                 }
-                left.push(InlineSpan.create(text[..remaining], span.marks()))
-                right.push(InlineSpan.create(text[remaining..], span.marks()))
+                left.push(InlineSpan.from_valid_utf8(text[0..remaining], span.marks()))
+                right.push(InlineSpan.from_valid_utf8(text[remaining..length], span.marks()))
                 remaining = 0
             }
         }
@@ -251,5 +263,5 @@ fn finish_run(first: InlineSpan, fragments: Vec[String]) -> InlineSpan {
     if fragments.is_empty() { return first }
     let text = join_fragments(fragments, 0, fragments.len())
     fragments.clear()
-    return InlineSpan.create(text, first.marks())
+    return InlineSpan.from_valid_utf8(text, first.marks())
 }

@@ -11,6 +11,12 @@ import x.text.doc.{
     compute_block_delta, stable_hash_string, utf8_to_utf16_offset, utf16_to_utf8_offset,
 }
 
+fn require_some[T](value: Option[T]) -> T {
+    if let Some(item) = value { return item }
+    assert_msg(false, "valid fixture text was rejected")
+    while true {}
+}
+
 test "node ids are zero-reserved and monotonic" { check_node_ids() }
 
 fn check_node_ids() {
@@ -165,17 +171,17 @@ fn check_inline_normalization() {
     let equivalent = MarkSet.from_marks([Mark.Italic, Mark.Bold])
     let plain = interner.intern([])
     let content = InlineContent.create([
-        InlineSpan.create("你", bold),
-        InlineSpan.create("", plain),
-        InlineSpan.create("😀", equivalent),
-        InlineSpan.create("a", plain),
-        InlineSpan.create("界", plain),
-        InlineSpan.create("b", bold),
+        require_some(InlineSpan.create("你", bold)),
+        require_some(InlineSpan.create("", plain)),
+        require_some(InlineSpan.create("😀", equivalent)),
+        require_some(InlineSpan.create("a", plain)),
+        require_some(InlineSpan.create("界", plain)),
+        require_some(InlineSpan.create("b", bold)),
     ])
     let canonical = InlineContent.create([
-        InlineSpan.create("你😀", equivalent),
-        InlineSpan.create("a界", plain),
-        InlineSpan.create("b", equivalent),
+        require_some(InlineSpan.create("你😀", equivalent)),
+        require_some(InlineSpan.create("a界", plain)),
+        require_some(InlineSpan.create("b", equivalent)),
     ])
     assert_eq(content.span_count(), 3)
     assert_eq(content.text(), "你😀a界b")
@@ -183,8 +189,8 @@ fn check_inline_normalization() {
     assert_eq(content.utf16_len(), 6)
     assert_eq(content.hash(), canonical.hash())
     assert_msg(content.equals(canonical), "equivalent input partitions have one structure")
-    assert_msg(!content.equals(InlineContent.plain(content.text())), "marks are structural")
-    assert_eq(InlineContent.plain("").span_count(), 0)
+    assert_msg(!content.equals(require_some(InlineContent.plain(content.text()))), "marks are structural")
+    assert_eq(require_some(InlineContent.plain("")).span_count(), 0)
 }
 
 test "inline splitting preserves marks and merges again at the join" { check_inline_splitting() }
@@ -192,8 +198,8 @@ test "inline splitting preserves marks and merges again at the join" { check_inl
 fn check_inline_splitting() {
     let bold = MarkSet.single(Mark.Bold)
     let content = InlineContent.create([
-        InlineSpan.create("A你😀B", bold),
-        InlineSpan.create("界", MarkSet.empty()),
+        require_some(InlineSpan.create("A你😀B", bold)),
+        require_some(InlineSpan.create("界", MarkSet.empty())),
     ])
     let (left, right) = content.split_at_utf16(4) orelse {
         assert_msg(false, "split after the surrogate pair")
@@ -214,13 +220,14 @@ fn check_inline_splitting() {
     assert_eq(before.span_count(), 1)
     assert_eq(after.span_count(), 1)
     assert_eq(after.text(), "界")
+    assert_eq(content.utf16_to_byte(0) orelse -1, 0)
     assert_eq(content.utf16_to_byte(5) orelse -1, 9)
     assert_eq(content.byte_to_utf16(12) orelse -1, 6)
     if let Some(_) = content.split_at_byte(2) { assert_msg(false, "reject a UTF-8 continuation byte") }
     if let Some(_) = content.split_at_utf16(3) { assert_msg(false, "reject half a surrogate pair") }
     if let Some(_) = content.split_at_byte(-1) { assert_msg(false, "reject negative offsets") }
     if let Some(_) = content.split_at_utf16(7) { assert_msg(false, "reject offsets after the end") }
-    let (empty, whole) = content.split_at_byte(0) orelse {
+    let (empty, whole) = content.split_at_utf16(0) orelse {
         assert_msg(false, "zero is a valid boundary")
         return
     }
@@ -279,21 +286,30 @@ fn check_malformed_utf8_offsets() {
     let bad_suffix = "a" ++ truncated
     assert_msg(utf8_to_utf16_offset(bad_suffix, 1) == None, "reject a malformed suffix")
     assert_msg(utf16_to_utf8_offset(bad_suffix, 1) == None, "reject a malformed suffix")
+
+    let malformed_span = "a" ++ byte_slice("é", 0, 1)
+    assert_eq(malformed_span.len, 2)
+    assert_msg(InlineSpan.create(malformed_span, MarkSet.single(Mark.Bold)) == None,
+        "reject a marked span with a truncated scalar after valid text")
+    assert_msg(InlineContent.plain(malformed_span) == None, "reject malformed plain text")
 }
 
 test "normalization and hashing preserve embedded NULs" { check_embedded_nul() }
 
 fn check_embedded_nul() {
     let marks = MarkSet.empty()
-    let text = InlineContent.create([InlineSpan.create("a\0", marks), InlineSpan.create("b", marks)])
+    let text = InlineContent.create([
+        require_some(InlineSpan.create("a\0", marks)),
+        require_some(InlineSpan.create("b", marks)),
+    ])
     assert_eq(text.byte_len(), 3)
     assert_eq(text.utf16_len(), 3)
-    assert_msg(text.equals(InlineContent.plain("a\0b")), "NUL survives normalization")
+    assert_msg(text.equals(require_some(InlineContent.plain("a\0b"))), "NUL survives normalization")
     assert_msg(stable_hash_string("a\0b") != stable_hash_string("a"), "hash covers all bytes")
 }
 
 fn text_block(id: u64, kind: BlockKind, text: String) -> Block {
-    return Block.leaf(NodeId.create(id), kind, InlineContent.plain(text))
+    return Block.leaf(NodeId.create(id), kind, require_some(InlineContent.plain(text)))
 }
 
 test "all block kinds retain payloads and canonical hashes" { check_block_kinds() }
@@ -341,7 +357,7 @@ fn check_document_persistence() {
     let parent = text_block(6, BlockKind.Quote, "").with_children([leaf, side])
     let root = text_block(10, BlockKind.Callout, "").with_children([parent])
     let original = Document.create([root, tail]) orelse { assert_msg(false, "create document") return }
-    let edit = leaf.with_inline(InlineContent.plain("after"))
+    let edit = leaf.with_inline(require_some(InlineContent.plain("after")))
     let updated = original.replace_block(edit) orelse { assert_msg(false, "replace a nested block") return }
     let old_leaf = original.block(leaf.id()) orelse { assert_msg(false, "find original block") return }
     let new_leaf = updated.block(leaf.id()) orelse { assert_msg(false, "find edited block") return }
@@ -485,8 +501,8 @@ test "text selection positions bridge UTF-16 and reject invalid boundaries" { ch
 
 fn check_text_selection_offsets() {
     let block = text_block(4, BlockKind.Paragraph, "").with_inline(InlineContent.create([
-        InlineSpan.create("你", MarkSet.single(Mark.Bold)),
-        InlineSpan.create("😀Z", MarkSet.empty()),
+        require_some(InlineSpan.create("你", MarkSet.single(Mark.Bold))),
+        require_some(InlineSpan.create("😀Z", MarkSet.empty())),
     ]))
     let document = Document.create([block]) orelse { assert_msg(false, "create document") return }
     let point = TextPosition.from_utf16(document, block.id(), 3) orelse {
@@ -544,7 +560,8 @@ fn check_local_block_delta() {
     let sibling = text_block(2, BlockKind.Paragraph, "sibling")
     let root = text_block(1, BlockKind.Quote, "").with_children([leaf, sibling])
     let document = Document.create([root]) orelse { assert_msg(false, "create document") return }
-    let updated = document.replace_block(leaf.with_inline(InlineContent.plain("after"))) orelse {
+    let edit = leaf.with_inline(require_some(InlineContent.plain("after")))
+    let updated = document.replace_block(edit) orelse {
         assert_msg(false, "update leaf")
         return
     }
@@ -667,7 +684,7 @@ fn check_wide_document() {
         }
         let before = Document.create(roots[..]) orelse { assert_msg(false, "create wide document") return }
         let last = roots[511]
-        let edit = last.with_inline(InlineContent.plain("你😀"))
+        let edit = last.with_inline(require_some(InlineContent.plain("你😀")))
         let after = before.replace_block(edit) orelse { assert_msg(false, "replace last root") return }
         assert_eq((before.block(last.id()) orelse edit).inline().text(), "original")
         assert_eq((after.block(last.id()) orelse last).inline().text(), "你😀")
