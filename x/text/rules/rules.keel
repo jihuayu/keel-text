@@ -217,7 +217,7 @@ pub fn markdown_task_input(text: String, caret: i64) -> Option[RuleAction] {
         return None
     }
     let start = line_start(text, caret)
-    let kind = task_kind(byte_slice(text, start, caret)) orelse { return None }
+    let kind = task_kind(byte_slice_raw(text, start, caret)) orelse { return None }
     return Some(markdown_action(text, kind, start, caret, caret, caret))
 }
 
@@ -253,7 +253,7 @@ fn block_kind(
                 offset += 1
             }
             if offset == info_end {
-                return Some(RuleKind.FencedCode(byte_slice(text, start + 3, info_end)))
+                return Some(RuleKind.FencedCode(byte_slice_raw(text, start + 3, info_end)))
             }
         }
         return None
@@ -380,7 +380,7 @@ fn link_input(text: String, line: i64, caret: i64) -> Option[RuleAction] {
         }
         offset += 1
     }
-    let url = byte_slice(text, url_open + 1, caret - 1)
+    let url = byte_slice_raw(text, url_open + 1, caret - 1)
     return Some(markdown_action(
         text,
         RuleKind.Link(url),
