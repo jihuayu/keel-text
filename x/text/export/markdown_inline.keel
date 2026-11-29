@@ -351,6 +351,8 @@ struct ResourceLabel {
 // A shared scan budget bounds repeated searches in malformed bracket input.
 struct InlineScan {
     remaining: i64,
+    opaque_start: i64,
+    opaque_end: i64,
 }
 
 fn crosses_link_label(text: String, start: i64, end: i64) -> bool {
@@ -365,6 +367,32 @@ fn crosses_link_label(text: String, start: i64, end: i64) -> bool {
         offset += 1
     }
     return false
+}
+
+fn crosses_link_start(text: String, start: i64, end: i64) -> bool {
+    let mut offset = start
+    while offset < end {
+        let byte = at_byte(text, offset)
+        if byte == 92 && ascii_punctuation(at_byte(text, offset + 1)) {
+            offset += 2
+            continue
+        }
+        if byte == 91 { return true }
+        offset += 1
+    }
+    return false
+}
+
+// A provisional scan treats the candidate math span as opaque so an interior
+// `](` cannot claim the label boundary before the candidate is classified.
+fn link_encloses_math(text: String, open: i64, start: i64, end: i64) -> bool {
+    let mut scan = InlineScan {
+        remaining: text.len * 6,
+        opaque_start: start,
+        opaque_end: end,
+    }
+    let label = scan.resource(text, open) orelse { return false }
+    return label.label_end > end
 }
 
 fn inline_html_tags(text: String, start: i64) -> Option[(String, String, Mark)] {
@@ -424,9 +452,20 @@ impl InlineScan {
                 continue
             }
             if open == 91 && byte == 36 {
+                if self.opaque_start >= 0 && offset == self.opaque_start {
+                    offset = self.opaque_end + 1
+                    continue
+                }
                 if let Some(end) = self.math_end(text, offset) {
-                    // A digit-leading span across a link boundary is a currency price.
-                    if !crosses_link_label(text, offset + 1, end) || !ascii_digit(at_byte(text, offset + 1)) {
+                    if !crosses_link_label(text, offset + 1, end) ||
+                        !ascii_digit(at_byte(text, offset + 1)) {
+                        offset = end + 1
+                        continue
+                    }
+                    // A digit-leading span across a link boundary is a currency price
+                    // unless a complete enclosing link confirms it.
+                    if !crosses_link_start(text, offset + 1, end) &&
+                        link_encloses_math(text, start, offset, end) {
                         offset = end + 1
                         continue
                     }
@@ -542,7 +581,7 @@ impl InlineScan {
 }
 
 fn markdown_resource(text: String, open: i64) -> Option[ResourceLabel] {
-    let mut scan = InlineScan { remaining: text.len * 6 }
+    let mut scan = InlineScan { remaining: text.len * 6, opaque_start: -1, opaque_end: -1 }
     return scan.resource(text, open)
 }
 
@@ -574,7 +613,7 @@ fn parse_inline_runs(text: String, marks: MarkSet, spans: Vec[InlineSpan], depth
         push_span(spans, decode_markdown_text(text), marks)
         return
     }
-    let mut scan = InlineScan { remaining: text.len * 12 }
+    let mut scan = InlineScan { remaining: text.len * 12, opaque_start: -1, opaque_end: -1 }
     let mut offset = 0
     let mut start = 0
     while offset < text.len {
