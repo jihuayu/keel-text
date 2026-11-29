@@ -431,6 +431,12 @@ test "inline tags exclude headings, CSS hex colors and malformed paths" {
     assert_eq(require(tags.get(3), "inline heading name").name, "heading")
 }
 
+test "inline tags reject a hash immediately after NUL" {
+    let tags = inline_tags("text\0#ignored #valid")
+    assert_eq(tags.len(), 1)
+    assert_eq(require(tags.first(), "expected tag after space").name, "valid")
+}
+
 fn main() -> void {
     let action = markdown("**keel**")
     assert_eq(action.edit.apply("**keel**") orelse "", "keel")
