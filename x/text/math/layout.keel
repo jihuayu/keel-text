@@ -4,6 +4,7 @@ package x.text.math
 
 import std.collections.{Vec}
 import std.math.{is_inf, max_f64, min_f64}
+import std.mem.{ArenaMgr}
 import std.text.{char_count}
 
 // Bounds in layout units. The baseline is measured down from the top.
@@ -56,27 +57,34 @@ impl MathLayout {
     pub fn op(self, index: i64) -> Option[MathDrawOp] { return self.ops.get(index) }
 }
 
-pub fn layout_math(parsed: MathParse, em: f64) -> MathLayout {
-    return layout_math_with_metrics(parsed.root, parsed.mode, em, MathMetrics.defaults())
+// The draw list and its nested path commands live in `arena`. Keep the arena
+// alive while the returned layout is in use.
+pub fn layout_math(parsed: MathParse, em: f64, arena: ArenaMgr) -> MathLayout {
+    return layout_math_with_metrics(parsed.root, parsed.mode, em, MathMetrics.defaults(), arena)
 }
 
-pub fn layout_math_with_metrics(root: MathNode, mode: MathMode, em: f64, metrics: MathMetrics) -> MathLayout {
-    return layout_math_with_font(root, mode, em, metrics, measure_math_fallback)
+pub fn layout_math_with_metrics(root: MathNode, mode: MathMode, em: f64, metrics: MathMetrics,
+                                arena: ArenaMgr) -> MathLayout {
+    return layout_math_with_font(root, mode, em, metrics, measure_math_fallback, arena)
 }
 
 // The callback provides normalized advances and ink extents for the same
 // strings the caller will shape during drawing. It is invoked during layout.
 pub fn layout_math_with_font(root: MathNode, mode: MathMode, em: f64, metrics: MathMetrics,
-                             measure: MathMeasureGlyphs) -> MathLayout {
-    let ops = Vec[MathDrawOp].create()
-    if !(em > 0.0) || is_inf(em) {
-        return MathLayout { box: math_box(0.0, 0.0, 0.0), ops: ops }
+                             measure: MathMeasureGlyphs, arena: ArenaMgr) -> MathLayout {
+    let layout = with (mem: arena) {
+        let ops = Vec[MathDrawOp].create()
+        if !(em > 0.0) || is_inf(em) {
+            MathLayout { box: math_box(0.0, 0.0, 0.0), ops: ops }
+        } else {
+            let builder = MathLayoutBuilder { ops: ops, em: em, metrics: metrics, measure: measure }
+            let level = if mode == MathMode.Display { MathStyleLevel.Display } else { MathStyleLevel.Text }
+            let measured = builder.node(root, MathStyle { level: level, cramped: false })
+            builder.translate(measured.first_op, measured.end_op, 0.0, measured.box.baseline)
+            MathLayout { box: measured.box, ops: ops }
+        }
     }
-    let builder = MathLayoutBuilder { ops: ops, em: em, metrics: metrics, measure: measure }
-    let level = if mode == MathMode.Display { MathStyleLevel.Display } else { MathStyleLevel.Text }
-    let measured = builder.node(root, MathStyle { level: level, cramped: false })
-    builder.translate(measured.first_op, measured.end_op, 0.0, measured.box.baseline)
-    return MathLayout { box: measured.box, ops: ops }
+    return layout
 }
 
 fn measure_math_fallback(text: String) -> MathGlyphMetrics {

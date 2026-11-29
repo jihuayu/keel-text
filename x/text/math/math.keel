@@ -3,6 +3,7 @@
 package x.text.math
 
 import std.collections.{Vec}
+import std.mem.{ArenaMgr}
 import parser
 import symbols
 import metrics
@@ -104,14 +105,18 @@ impl MathParse {
 
 // Infer the notation from TeX control sequences. Bare input defaults to
 // inline Typst-style math. Use parse_math_as for explicit notation.
-pub fn parse_math(source: String) -> MathParse {
-    return parse_math_as(source, infer_math_dialect(source))
+// The AST and diagnostics live in `arena`; keep it alive while using the result.
+pub fn parse_math(source: String, arena: ArenaMgr) -> MathParse {
+    return parse_math_as(source, infer_math_dialect(source), arena)
 }
 
 // Parse one expression, with optional $ or $$ fences. The root span covers
 // the expression inside the fences. Diagnostics refer to the original source.
-pub fn parse_math_as(source: String, dialect: MathDialect) -> MathParse {
-    return parse_math_source(source, dialect)
+// The caller owns `arena` and must keep it alive for the result's lifetime.
+pub fn parse_math_as(source: String, dialect: MathDialect, arena: ArenaMgr) -> MathParse {
+    return with (mem: arena) {
+        parse_math_source(source, dialect)
+    }
 }
 
 fn math_span(start: i64, end: i64) -> MathSpan {
