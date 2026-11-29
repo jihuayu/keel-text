@@ -153,6 +153,15 @@ fn markdown_inline_math() {
     assert_msg(second.marks().equals(MarkSet.from_marks([Mark.Link("b")])), "second link keeps its destination")
     assert_msg(adjacent.equals(import_markdown(export_markdown(adjacent))), "adjacent links round-trip")
 
+    let linked_math = import_markdown("[$a](b)$](u)")
+    let math_link = linked_math.root(0) orelse { return assert_msg(false, "missing linked math paragraph") }
+    assert_eq(math_link.inline().span_count(), 1)
+    let math = math_link.inline().span(0) orelse { return assert_msg(false, "missing linked math span") }
+    assert_eq(math.text(), "a](b)")
+    assert_msg(math.marks().equals(MarkSet.from_marks([Mark.InlineMath, Mark.Link("u")])),
+        "math owns its interior link-like text and keeps the destination")
+    assert_msg(linked_math.equals(import_markdown(export_markdown(linked_math))), "linked math round-trips")
+
     let marks = MarkSet.from_marks([Mark.InlineMath])
     let payload = InlineSpan.create(" x$y\r\nz &amp; </span> \\", marks) orelse {
         return assert_msg(false, "invalid math fixture")
