@@ -67,3 +67,48 @@ test "stable string hashes are deterministic" {
     assert_eq(stable_hash_string("keel"), stable_hash_string("ke" ++ "el"))
     assert_msg(stable_hash_string("keel") != stable_hash_string("Keel"), "case-sensitive")
 }
+
+test "node ID reservation and exhaustion preserve monotonic allocation" {
+    let mut allocator = NodeIdAllocator.with_start(0)
+    allocator.reserve_through(NodeId.create(10))
+    allocator.reserve_through(NodeId.create(7))
+    assert_eq(allocator.allocate().raw, 11)
+
+    let zero: u64 = 0
+    let last = zero.wrapping_sub(1)
+    let mut final_ids = NodeIdAllocator.with_start(last - 1)
+    assert_eq(final_ids.allocate().raw, last - 1)
+    assert_eq(final_ids.allocate().raw, last)
+    final_ids.reserve_through(NodeId.create(42))
+    assert_msg(final_ids.peek().is_nil(), "exhausted allocator has no next ID")
+    assert_msg(final_ids.try_allocate() == None, "IDs cannot wrap")
+}
+
+test "mark edits preserve aliases and interned snapshots" {
+    let mut interner = MarkInterner.create()
+    let original = interner.intern([Mark.Link("b"), Mark.InlineTag("topic")])
+    let hash = original.hash()
+    let mut edited = original.with_mark(Mark.Link("a"))
+    edited.add_mark(Mark.InlineTag("other"))
+    let removed = edited.without_mark(Mark.Link("b")).without_mark(Mark.InlineTag("topic"))
+    let merged = original.union(removed)
+    original.links().clear()
+    original.tags().push("foreign")
+
+    assert_eq(original.hash(), hash)
+    assert_msg(original.contains(Mark.Link("b")), "original link survives")
+    assert_msg(!original.contains(Mark.Link("a")), "added link is isolated")
+    assert_msg(!original.contains(Mark.InlineTag("foreign")), "accessor returns a copy")
+    assert_msg(edited.contains(Mark.InlineTag("topic")), "removal is isolated")
+    assert_msg(merged.equals(edited), "union restores both payloads")
+    assert_msg(original.equals(interner.intern([Mark.InlineTag("topic"), Mark.Link("b")])),
+        "the interned entry remains canonical")
+    assert_eq(interner.len(), 1)
+}
+
+test "mark hashing preserves the link and tag boundary" {
+    let left = MarkSet.from_marks([Mark.Link("a"), Mark.Link("b"), Mark.InlineTag("c")])
+    let right = MarkSet.from_marks([Mark.Link("a"), Mark.InlineTag("b"), Mark.InlineTag("c")])
+    assert_msg(!left.equals(right), "different payload categories")
+    assert_msg(left.hash() != right.hash(), "payload boundaries are hashed")
+}

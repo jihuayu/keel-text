@@ -72,6 +72,7 @@ impl NodeId {
         return self.raw == 0
     }
 
+    // The successor of the last representable ID is the nil sentinel.
     @pure
     pub fn next(self) -> NodeId {
         return NodeId { raw: self.raw.wrapping_add(1) }
@@ -110,15 +111,26 @@ impl NodeIdAllocator {
         return NodeId { raw: self.next_raw }
     }
 
+    // Once exhausted, peek returns nil and allocation cannot restart.
+    pub fn try_allocate(mut self) -> Option[NodeId] {
+        let id = self.peek()
+        if id.is_nil() {
+            return None
+        }
+        self.next_raw = id.next().raw
+        return Some(id)
+    }
+
     pub fn allocate(mut self) -> NodeId {
-        let id = NodeId { raw: self.next_raw }
-        self.next_raw = self.next_raw.wrapping_add(1)
-        return id
+        return self.try_allocate() orelse {
+            assert_msg(false, "node ID space exhausted")
+            return NodeId.nil()
+        }
     }
 
     pub fn reserve_through(mut self, id: NodeId) -> void {
-        if id.raw >= self.next_raw {
-            self.next_raw = id.raw.wrapping_add(1)
+        if self.next_raw != 0 && id.raw >= self.next_raw {
+            self.next_raw = id.next().raw
         }
     }
 }
@@ -143,12 +155,28 @@ pub const MARK_LINK: i64 = 32
 pub const MARK_INLINE_MATH: i64 = 64
 pub const MARK_INLINE_TAG: i64 = 128
 
-fn insert_sorted_unique(mut values: Vec[String], value: String) -> void {
+impl Mark {
+    @pure
+    fn bit(self) -> i64 {
+        return match self {
+            Mark.Bold => MARK_BOLD,
+            Mark.Italic => MARK_ITALIC,
+            Mark.Code => MARK_CODE,
+            Mark.Strike => MARK_STRIKE,
+            Mark.Highlight => MARK_HIGHLIGHT,
+            Mark.Link(_) => MARK_LINK,
+            Mark.InlineMath => MARK_INLINE_MATH,
+            Mark.InlineTag(_) => MARK_INLINE_TAG,
+        }
+    }
+}
+
+// Only used on unpublished vectors.
+fn insert_sorted_unique(values: Vec[String], value: String) -> void {
     let count = values.len()
     let mut index = 0
     while index < count {
-        let current = values.get(index) orelse ""
-        let order = compare_strings(current, value)
+        let order = compare_strings(values[index], value)
         if order == 0 {
             return
         }
@@ -157,34 +185,24 @@ fn insert_sorted_unique(mut values: Vec[String], value: String) -> void {
         }
         index += 1
     }
-    let next = Vec[String].with_capacity(count + 1)
-    let mut cursor = 0
-    while cursor < index {
-        next.push(values.get(cursor) orelse "")
-        cursor += 1
+    values.push(value)
+    let mut cursor = count
+    while cursor > index {
+        let previous = values[cursor - 1]
+        values.set(cursor, previous)
+        cursor -= 1
     }
-    next.push(value)
-    while cursor < count {
-        next.push(values.get(cursor) orelse "")
-        cursor += 1
-    }
-    values.clear()
-    values.extend(next)
+    values.set(index, value)
 }
 
-fn remove_string(mut values: Vec[String], value: String) -> void {
-    let count = values.len()
-    let next = Vec[String].with_capacity(count)
-    let mut index = 0
-    while index < count {
-        let current = values.get(index) orelse ""
+fn remove_string(values: Vec[String], value: String) -> Vec[String] {
+    let next = Vec[String].with_capacity(values.len() - 1)
+    for current in values {
         if compare_strings(current, value) != 0 {
             next.push(current)
         }
-        index += 1
     }
-    values.clear()
-    values.extend(next)
+    return next
 }
 
 fn string_lists_equal(left: Vec[String], right: Vec[String]) -> bool {
@@ -223,34 +241,35 @@ impl MarkSet {
     pub fn from_marks(marks: []Mark) -> MarkSet {
         let mut set = MarkSet.empty()
         for mark in marks {
-            set.add_mark(mark)
+            set.add_owned_mark(mark)
         }
         return set
     }
 
     pub fn single(mark: Mark) -> MarkSet {
-        let mut set = MarkSet.empty()
-        set.add_mark(mark)
-        return set
+        return MarkSet.from_marks([mark])
     }
 
-    pub fn add_mark(mut self, mark: Mark) -> void {
+    fn add_owned_mark(mut self, mark: Mark) -> void {
+        self.bits = self.bits | mark.bit()
         match mark {
-            Mark.Bold => { self.bits = self.bits | MARK_BOLD },
-            Mark.Italic => { self.bits = self.bits | MARK_ITALIC },
-            Mark.Code => { self.bits = self.bits | MARK_CODE },
-            Mark.Strike => { self.bits = self.bits | MARK_STRIKE },
-            Mark.Highlight => { self.bits = self.bits | MARK_HIGHLIGHT },
-            Mark.Link(url) => {
-                self.bits = self.bits | MARK_LINK
-                insert_sorted_unique(self.links, url)
-            },
-            Mark.InlineMath => { self.bits = self.bits | MARK_INLINE_MATH },
-            Mark.InlineTag(name) => {
-                self.bits = self.bits | MARK_INLINE_TAG
-                insert_sorted_unique(self.tags, name)
-            },
+            Mark.Link(url) => { insert_sorted_unique(self.links, url) },
+            Mark.InlineTag(name) => { insert_sorted_unique(self.tags, name) },
+            _ => {},
         }
+    }
+
+    // Update this value without mutating payload storage shared by copies.
+    pub fn add_mark(mut self, mark: Mark) -> void {
+        if self.contains(mark) {
+            return
+        }
+        match mark {
+            Mark.Link(_) => { self.links = self.links.clone() },
+            Mark.InlineTag(_) => { self.tags = self.tags.clone() },
+            _ => {},
+        }
+        self.add_owned_mark(mark)
     }
 
     pub fn with_mark(self, mark: Mark) -> MarkSet {
@@ -259,28 +278,24 @@ impl MarkSet {
         return next
     }
 
-    pub fn without_mark(mut self, mark: Mark) -> MarkSet {
-        match mark {
-            Mark.Bold => { self.bits = self.bits & (MARK_BOLD ^ -1) },
-            Mark.Italic => { self.bits = self.bits & (MARK_ITALIC ^ -1) },
-            Mark.Code => { self.bits = self.bits & (MARK_CODE ^ -1) },
-            Mark.Strike => { self.bits = self.bits & (MARK_STRIKE ^ -1) },
-            Mark.Highlight => { self.bits = self.bits & (MARK_HIGHLIGHT ^ -1) },
-            Mark.Link(url) => {
-                remove_string(self.links, url)
-                if self.links.is_empty() {
-                    self.bits = self.bits & (MARK_LINK ^ -1)
-                }
-            },
-            Mark.InlineMath => { self.bits = self.bits & (MARK_INLINE_MATH ^ -1) },
-            Mark.InlineTag(name) => {
-                remove_string(self.tags, name)
-                if self.tags.is_empty() {
-                    self.bits = self.bits & (MARK_INLINE_TAG ^ -1)
-                }
-            },
+    pub fn without_mark(self, mark: Mark) -> MarkSet {
+        if !self.contains(mark) {
+            return self
         }
-        return self
+        let mut next = self
+        match mark {
+            Mark.Link(url) => {
+                next.links = remove_string(next.links, url)
+                if !next.links.is_empty() { return next }
+            },
+            Mark.InlineTag(name) => {
+                next.tags = remove_string(next.tags, name)
+                if !next.tags.is_empty() { return next }
+            },
+            _ => {},
+        }
+        next.bits = next.bits & (mark.bit() ^ -1)
+        return next
     }
 
     @pure
@@ -288,12 +303,13 @@ impl MarkSet {
         return self.bits
     }
 
+    // Return independent vectors so callers can edit them freely.
     pub fn links(self) -> Vec[String] {
-        return self.links
+        return self.links.clone()
     }
 
     pub fn tags(self) -> Vec[String] {
-        return self.tags
+        return self.tags.clone()
     }
 
     @pure
@@ -303,14 +319,9 @@ impl MarkSet {
 
     pub fn contains(self, mark: Mark) -> bool {
         return match mark {
-            Mark.Bold => (self.bits & MARK_BOLD) != 0,
-            Mark.Italic => (self.bits & MARK_ITALIC) != 0,
-            Mark.Code => (self.bits & MARK_CODE) != 0,
-            Mark.Strike => (self.bits & MARK_STRIKE) != 0,
-            Mark.Highlight => (self.bits & MARK_HIGHLIGHT) != 0,
             Mark.Link(url) => string_list_contains(self.links, url),
-            Mark.InlineMath => (self.bits & MARK_INLINE_MATH) != 0,
             Mark.InlineTag(name) => string_list_contains(self.tags, name),
+            _ => (self.bits & mark.bit()) != 0,
         }
     }
 
@@ -326,42 +337,27 @@ impl MarkSet {
 
     pub fn hash(self) -> u64 {
         let mut hash = mix_hash(FNV_OFFSET, self.bits as u64)
-        let mut link_index = 0
-        while link_index < self.links.len() {
-            let link = self.links.get(link_index) orelse ""
+        hash = mix_hash(hash, self.links.len() as u64)
+        for link in self.links {
             hash = mix_hash(hash, stable_hash_string(link))
-            link_index += 1
         }
-        let mut tag_index = 0
-        while tag_index < self.tags.len() {
-            let tag = self.tags.get(tag_index) orelse ""
+        hash = mix_hash(hash, self.tags.len() as u64)
+        for tag in self.tags {
             hash = mix_hash(hash, stable_hash_string(tag))
-            tag_index += 1
         }
         return hash
     }
 
     pub fn union(self, other: MarkSet) -> MarkSet {
-        let mut merged = self
-        let mut link_index = 0
-        while link_index < other.links.len() {
-            let link = other.links.get(link_index) orelse ""
-            merged.add_mark(Mark.Link(link))
-            link_index += 1
+        let links = self.links.clone()
+        let tags = self.tags.clone()
+        for link in other.links {
+            insert_sorted_unique(links, link)
         }
-        let mut tag_index = 0
-        while tag_index < other.tags.len() {
-            let tag = other.tags.get(tag_index) orelse ""
-            merged.add_mark(Mark.InlineTag(tag))
-            tag_index += 1
+        for tag in other.tags {
+            insert_sorted_unique(tags, tag)
         }
-        if (other.bits & MARK_BOLD) != 0 { merged.add_mark(Mark.Bold) }
-        if (other.bits & MARK_ITALIC) != 0 { merged.add_mark(Mark.Italic) }
-        if (other.bits & MARK_CODE) != 0 { merged.add_mark(Mark.Code) }
-        if (other.bits & MARK_STRIKE) != 0 { merged.add_mark(Mark.Strike) }
-        if (other.bits & MARK_HIGHLIGHT) != 0 { merged.add_mark(Mark.Highlight) }
-        if (other.bits & MARK_INLINE_MATH) != 0 { merged.add_mark(Mark.InlineMath) }
-        return merged
+        return MarkSet { bits: self.bits | other.bits, links: links, tags: tags }
     }
 }
 
