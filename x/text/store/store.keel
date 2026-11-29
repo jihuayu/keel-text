@@ -3,3 +3,4 @@
 package x.text.store
 
 import notebook
+import search

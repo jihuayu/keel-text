@@ -7,7 +7,7 @@ import support
 import std.mem.{ArenaMgr}
 import x.sqlite.{SqliteDb}
 import x.text.doc.{Block, Document, InlineContent, NodeId}
-import x.text.store.{Store, StoreErr}
+import x.text.store.{QueryFilter, Store, StoreErr, TextQuery}
 
 test "notebook CRUD, exact document round trip and version conflicts across connections" {
     let directory = TestDirectory.create()
@@ -148,6 +148,8 @@ test "a failed delta rolls back prior block writes and the intent sequence" {
     let saved = require_store(store.read_note("doc"))
     assert_eq(saved.version, initial.version)
     assert_msg(saved.document.equals(before), "no partial write")
+    assert_eq(require_store(store.search(QueryFilter { text: Some(TextQuery.Fts("after OR fail")) })).len(), 0)
+    assert_eq(require_store(store.search(QueryFilter { text: Some(TextQuery.Phrase("before")) })).len(), 1)
     require(inspect.exec("DROP TRIGGER fail_delta"))
     let retried = require_store(store.apply_edit("doc", initial.version, before, after))
     assert_eq(retried.version.intent_seq, 2)

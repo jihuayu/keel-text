@@ -3,13 +3,14 @@
 package x.text.store
 
 import codec
-import errors
+import database
+import indexing
 
 import std.bytes.{Bytes}
 import std.collections.{HashMap, Vec}
 import std.mem.{ArenaMgr}
 import std.text.{starts_with}
-import x.sqlite.{SqliteConfig, SqliteDb, SqliteRows, SqliteSynchronous, SqliteValue}
+import x.sqlite.{SqliteDb, SqliteRows, SqliteValue}
 import x.text.doc.{Block, BlockDelta, Document, NodeId, compute_block_delta}
 
 const APPLICATION_ID = 1263818836
@@ -65,7 +66,7 @@ impl Store {
         defer rollback(db)
         if let Some(_) = try current_note(db, note_id) { return Err(StoreErr.AlreadyExists) }
         let version = NoteVersion { revision: 1, intent_seq: try next_intent(db) }
-        try execute(db, "INSERT INTO notes VALUES (?1, ?2, ?3, ?4, ?5, ?6)", [
+        try execute(db, "INSERT INTO notes(note_id,title,metadata,revision,intent_seq,doc_hash) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", [
             SqliteValue.Text(note_id), SqliteValue.Text(title), SqliteValue.Text(metadata),
             SqliteValue.Int(version.revision), SqliteValue.Int(version.intent_seq), SqliteValue.Int(document.hash() as i64),
         ])
@@ -154,17 +155,6 @@ fn validate_note_fields(note_id: String, title: String, metadata: String) -> Res
     return Ok(void)
 }
 
-fn open_db(path: String, read_only: bool) -> Result[SqliteDb, StoreErr] {
-    let mut config = SqliteConfig.create(path)
-    config.foreign_keys = true
-    config.busy_timeout_ms = 5000
-    config.read_only = read_only
-    config.create = !read_only
-    if !read_only { config.synchronous = Some(SqliteSynchronous.Full) }
-    let db = try SqliteDb.open_with_config(config)
-    return Ok(db)
-}
-
 fn initialize(db: SqliteDb) -> Result[void, StoreErr] {
     try db.begin_immediate()
     defer rollback(db)
@@ -176,6 +166,7 @@ fn initialize(db: SqliteDb) -> Result[void, StoreErr] {
     } else {
         try check_schema(application, version)
     }
+    try require_search_index(db)
     try db.commit()
     // SQLite returns "memory" for an in-memory database.
     let rows = try db.query("PRAGMA journal_mode=WAL")
@@ -191,7 +182,7 @@ fn create_schema(db: SqliteDb) -> Result[void, StoreErr] {
         ")")
     try db.exec("INSERT INTO store_state VALUES (1, 0)")
     try db.exec("CREATE TABLE notes ( " ++
-        "note_id TEXT PRIMARY KEY NOT NULL CHECK(length(note_id) > 0), " ++
+        "entry_id INTEGER PRIMARY KEY, note_id TEXT NOT NULL UNIQUE CHECK(length(note_id) > 0), " ++
         "title TEXT NOT NULL, metadata TEXT NOT NULL, " ++
         "revision INTEGER NOT NULL CHECK(revision > 0), " ++
         "intent_seq INTEGER NOT NULL UNIQUE CHECK(intent_seq >= revision), " ++
@@ -202,61 +193,19 @@ fn create_schema(db: SqliteDb) -> Result[void, StoreErr] {
         "ids BLOB NOT NULL " ++
         ")")
     try db.exec("CREATE TABLE blocks ( " ++
-        "note_id TEXT NOT NULL REFERENCES notes(note_id) ON DELETE CASCADE, " ++
+        "entry_id INTEGER PRIMARY KEY, note_id TEXT NOT NULL REFERENCES notes(note_id) ON DELETE CASCADE, " ++
         "block_id INTEGER NOT NULL CHECK(block_id != 0), " ++
         "parent_id INTEGER NOT NULL, " ++
-        "payload BLOB NOT NULL, " ++
-        "PRIMARY KEY(note_id, block_id) " ++
+        "payload BLOB NOT NULL, plain_text TEXT NOT NULL, attributes TEXT NOT NULL, " ++
+        "UNIQUE(note_id, block_id) " ++
         ")")
-    return Ok(void)
+    return create_search_schema(db)
 }
 
 fn check_schema(application: i64, version: i64) -> Result[void, StoreErr] {
     if application != APPLICATION_ID { return Err(StoreErr.Corrupt("file is not a notebook store")) }
     if version != SCHEMA_VERSION { return Err(StoreErr.UnsupportedSchema(version)) }
     return Ok(void)
-}
-
-fn rollback(db: SqliteDb) -> void {
-    let autocommit = db.autocommit() catch |_| { return }
-    if !autocommit { db.rollback() catch |_| {} }
-}
-
-fn values(items: []SqliteValue) -> Vec[SqliteValue] {
-    let bound = Vec[SqliteValue].with_capacity(items.len)
-    for item in items { bound.push(item) }
-    return bound
-}
-
-fn execute(db: SqliteDb, sql: String, items: []SqliteValue) -> Result[i64, StoreErr] {
-    let bound = values(items)
-    defer bound.destroy()
-    let result = try db.exec_params(sql, bound)
-    return Ok(result.affected_rows)
-}
-
-fn query_rows(db: SqliteDb, sql: String, items: []SqliteValue) -> Result[SqliteRows, StoreErr] {
-    let bound = values(items)
-    defer bound.destroy()
-    let rows = try db.query_params(sql, bound)
-    return Ok(rows)
-}
-
-fn scalar(db: SqliteDb, sql: String) -> Result[i64, StoreErr] {
-    let rows = try db.query(sql)
-    defer rows.destroy()
-    return integer(rows, 0, 0)
-}
-
-fn integer(rows: SqliteRows, row: i64, col: i64) -> Result[i64, StoreErr] {
-    let value = rows.get_i64(row, col) orelse { return Err(StoreErr.Corrupt("missing integer column")) }
-    return Ok(value)
-}
-
-fn stored_text(rows: SqliteRows, row: i64, col: i64) -> Result[String, StoreErr] {
-    let value = rows.get_str(row, col) orelse { return Err(StoreErr.Corrupt("missing text column")) }
-    if !valid_text(value) { return Err(StoreErr.Corrupt("invalid text column")) }
-    return Ok(value ++ "")
 }
 
 struct StoredVersion {
@@ -320,13 +269,18 @@ fn write_blocks(db: SqliteDb, note_id: String, delta: BlockDelta, after: Documen
             let bytes = Bytes.create() catch |error| { return Err(StoreErr.from_bytes(error)) }
             defer bytes.destroy()
             try encode_block(bytes, block)
+            let scratch = ArenaMgr.create(LAST_SEQUENCE)
+            defer scratch.destroy()
+            let projection = with (mem: scratch) { project_block(block) }
             let sql = if change.before == None {
-                "INSERT INTO blocks VALUES (?1, ?2, ?3, ?4)"
+                "INSERT INTO blocks(note_id,block_id,parent_id,payload,plain_text,attributes) VALUES (?1,?2,?3,?4,?5,?6)"
             } else {
-                "UPDATE blocks SET parent_id=?3, payload=?4 WHERE note_id=?1 AND block_id=?2"
+                "UPDATE blocks SET parent_id=?3,payload=?4,plain_text=?5,attributes=?6 WHERE note_id=?1 AND block_id=?2"
             }
             count = try execute(db, sql, [SqliteValue.Text(note_id), id,
-                SqliteValue.Int(revision.parent_id.raw as i64), SqliteValue.Blob(bytes)])
+                SqliteValue.Int(revision.parent_id.raw as i64), SqliteValue.Blob(bytes),
+                SqliteValue.Text(projection.plain_text), SqliteValue.Text(projection.attributes)])
+            if count == 1 { try replace_tags(db, note_id, change.id, change.before != None, projection.tags) }
         } else {
             count = try execute(db, "DELETE FROM blocks WHERE note_id=?1 AND block_id=?2", [SqliteValue.Text(note_id), id])
         }
