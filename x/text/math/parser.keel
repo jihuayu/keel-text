@@ -74,6 +74,12 @@ impl MathParser {
         self.diagnostics.push(MathDiagnostic { kind: kind, span: span, message: message })
     }
 
+    fn validate_utf8(self, spelling: String, span: MathSpan) -> bool {
+        if is_valid_utf8(spelling) { return true }
+        self.report(MathDiagnosticKind.InvalidToken, span, "invalid UTF-8 token")
+        return false
+    }
+
     fn take(mut self, kind: MathTokenKind, label: String) -> i64 {
         if self.current.kind == kind { return self.advance().span.end }
         let span = self.insertion()
@@ -205,8 +211,7 @@ impl MathParser {
             self.report(MathDiagnosticKind.NestingLimit, token.span, "math nesting limit reached")
             return math_leaf(MathNodeKind.Hole, token.span, "")
         }
-        if !is_valid_utf8(token.spelling) {
-            self.report(MathDiagnosticKind.InvalidToken, token.span, "invalid UTF-8 token")
+        if !self.validate_utf8(token.spelling, token.span) {
             return math_leaf(MathNodeKind.Hole, token.span, "")
         }
         if token.kind == MathTokenKind.LeftBrace {
@@ -335,11 +340,19 @@ impl MathParser {
         self.advance()
         let start = self.current.span.start
         let mut end = start
+        let mut valid = true
         while self.current.kind == MathTokenKind.Glyph || self.current.kind == MathTokenKind.Word {
-            end = self.advance().span.end
+            let token = self.advance()
+            if !self.validate_utf8(token.spelling, token.span) { valid = false }
+            end = token.span.end
         }
         self.take(MathTokenKind.RightBrace, "}")
-        return self.lexer.slice(start, end)
+        if !valid { return "" }
+
+        // The source slice can include bytes skipped between tokens, such as TeX comments.
+        let name = self.lexer.slice(start, end)
+        if !self.validate_utf8(name, math_span(start, end)) { return "" }
+        return name
     }
 
     fn peek_environment_name(self) -> String {
@@ -356,7 +369,8 @@ impl MathParser {
             current = lexer.next()
         }
         if current.kind != MathTokenKind.RightBrace { return "" }
-        return lexer.slice(start, end)
+        let name = lexer.slice(start, end)
+        return if is_valid_utf8(name) { name } else { "" }
     }
 
     fn environment_is_ancestor(self, name: String) -> bool {

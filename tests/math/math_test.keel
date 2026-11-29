@@ -29,6 +29,7 @@ test "Tall delimiters assemble curved pieces and extenders around the axis" { ch
 test "Font metrics control rule placement, run width and script correction" { check_font_metrics() }
 test "Scoped parse and layout reclaim arena storage across cycles" { check_allocation_scope() }
 test "Malformed UTF-8 is diagnosed and never reaches glyph measurement" { check_malformed_utf8() }
+test "Malformed UTF-8 in TeX environment names reports invalid tokens" { check_malformed_environment_names() }
 test "Unclosed inner TeX matrix leaves the parent closing token" { check_nested_unclosed_matrix() }
 test "Finite em overflow returns the empty layout" { check_nonfinite_layout() }
 
@@ -47,6 +48,7 @@ fn main() {
     check_font_metrics()
     check_allocation_scope()
     check_malformed_utf8()
+    check_malformed_environment_names()
     check_nested_unclosed_matrix()
     check_nonfinite_layout()
 }
@@ -549,6 +551,31 @@ fn check_malformed_utf8() {
         checked_measure, arena)
     assert_eq(layout.op_count(), 2)
     assert_box_bounds(layout)
+}
+
+fn check_malformed_environment_names() {
+    let arena = ArenaMgr.create(TEST_ARENA_BUDGET)
+    defer arena.destroy()
+    let invalid = byte_slice("α", 0, 1)
+
+    let opening_prefix = "$\\begin{ma"
+    let opening = parse_math(opening_prefix ++ invalid ++ "trix}b$", arena)
+    let opening_invalid_at = byte_len(opening_prefix)
+    assert_eq(opening.diagnostic_count(), 1)
+    assert_msg(has_diagnostic(opening, MathDiagnosticKind.InvalidToken, opening_invalid_at, opening_invalid_at + 1),
+        "malformed opening name reports the invalid glyph span")
+    let _ = child(opening.root, 0, MathNodeKind.Hole)
+    assert_eq(child(opening.root, 1, MathNodeKind.Glyph).text(), "b")
+
+    let closing_prefix = "$\\begin{matrix}a\\end{ma"
+    let closing = parse_math(closing_prefix ++ invalid ++ "trix}b$", arena)
+    let closing_invalid_at = byte_len(closing_prefix)
+    assert_eq(closing.diagnostic_count(), 1)
+    assert_msg(has_diagnostic(closing, MathDiagnosticKind.InvalidToken, closing_invalid_at, closing_invalid_at + 1),
+        "malformed closing name reports the invalid glyph span")
+    let matrix = child(closing.root, 0, MathNodeKind.Matrix)
+    assert_eq(child(child(matrix, 0, MathNodeKind.MatrixRow), 0, MathNodeKind.Glyph).text(), "a")
+    assert_eq(child(closing.root, 1, MathNodeKind.Glyph).text(), "b")
 }
 
 fn check_nested_unclosed_matrix() {
