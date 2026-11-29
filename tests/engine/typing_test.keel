@@ -161,3 +161,46 @@ test "invalid typing coordinates reject the transaction" {
         _ => { assert_msg(false, "must reject a mid-scalar edit") },
     }
 }
+
+test "CJK Latin spacing waits for a pending inline code span to close" {
+    let id = NodeId.create(1)
+    let doc = some(Document.create([paragraph(1, "")]))
+    let policy = RulePolicy.standard()
+    let first = success(preview(doc, Transaction.create([
+        TxStep.TypeText(id, bytes(0, 0), "`", policy),
+    ], UndoSource.Human, 0)))
+    assert_eq(some(first.document.block(id)).inline().text(), "`")
+    let second = success(preview(first.document, Transaction.create([
+        TxStep.TypeText(id, bytes(1, 1), "中", policy),
+    ], UndoSource.Human, 1)))
+    assert_eq(some(second.document.block(id)).inline().text(), "`中")
+    let closed = success(preview(second.document, Transaction.create([
+        TxStep.TypeText(id, bytes(4, 4), "A`", policy),
+    ], UndoSource.Human, 2)))
+    let inline = some(closed.document.block(id)).inline()
+    assert_eq(inline.text(), "中A")
+    assert_eq(inline.span_count(), 1)
+    assert_msg(some(inline.span(0)).marks().contains(Mark.Code), "resolved span is code")
+    assert_eq(closed.ghosts.count(), 2)
+}
+
+test "backspace rejects a caret inside a grapheme" {
+    let id = NodeId.create(1)
+    let doc = some(Document.create([paragraph(1, "éx")]))
+    let policy = RulePolicy.standard()
+    let result = preview_with_selection(doc, Some(caret(id, 1)), Transaction.create([
+        TxStep.Backspace(id, 1, policy),
+    ], UndoSource.Human, 0))
+    match result {
+        Err(EngineErr.InvalidRange(_, _)) => {},
+        _ => { assert_msg(false, "must reject a caret between base and combining mark") },
+    }
+    let crlf = some(Document.create([paragraph(1, "\r\nx")]))
+    let crlf_result = preview_with_selection(crlf, Some(caret(id, 1)), Transaction.create([
+        TxStep.Backspace(id, 1, policy),
+    ], UndoSource.Human, 0))
+    match crlf_result {
+        Err(EngineErr.InvalidRange(_, _)) => {},
+        _ => { assert_msg(false, "must reject a caret between CR and LF") },
+    }
+}

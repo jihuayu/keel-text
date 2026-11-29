@@ -5,7 +5,8 @@ package x.text.engine
 import model
 import inline_edit
 
-import std.text.{byte_slice}
+import std.collections.{Vec}
+import std.text.{byte_at, byte_slice}
 import x.text.doc.{Block, BlockKind, InlineContent, Mark, MarkSet, NodeId, Selection, TextPosition, MARK_INLINE_TAG}
 import x.text.rules.{
     RuleAction, RuleKind, TextEdit, TextRange, auto_pair_backspace, auto_pair_input,
@@ -50,6 +51,9 @@ fn apply_backspace_rules(frame: EditFrame, id: NodeId, caret: i64, policy: RuleP
     let draft = TypingDraft { block: block, caret: caret, ghosts: frame.ghosts }
     let boundary = TextRange { start: caret, end: caret }
     if block.inline().byte_to_utf16(caret) == None { return Err(EngineErr.InvalidRange(id, boundary)) }
+    let boundaries = grapheme_boundaries(text)
+    defer boundaries.destroy()
+    if !boundary_includes(boundaries, caret) { return Err(EngineErr.InvalidRange(id, boundary)) }
     if let Some(pairs) = policy.pairs {
         if let Some(action) = auto_pair_backspace(text, caret, pairs) {
             let rewritten = try rewrite_pair(draft, action)
@@ -58,8 +62,6 @@ fn apply_backspace_rules(frame: EditFrame, id: NodeId, caret: i64, policy: RuleP
         }
     }
     if caret == 0 { return commit_typing(frame, block, draft) }
-    let boundaries = grapheme_boundaries(text)
-    defer boundaries.destroy()
     let mut previous = 0
     for offset in boundaries {
         if offset >= caret { break }
@@ -238,7 +240,33 @@ fn spacing_excluded(marks: MarkSet) -> bool {
     return opaque_marks(marks) || (marks.bits() & MARK_INLINE_TAG) != 0
 }
 
+fn boundary_includes(boundaries: Vec[i64], offset: i64) -> bool {
+    for boundary in boundaries {
+        if boundary == offset { return true }
+    }
+    return false
+}
+
+// An unmatched backtick can still become an inline-code opener. Hold script
+// spacing until the delimiter resolves or the candidate is abandoned.
+fn pending_code_span(text: String) -> bool {
+    let mut count = 0
+    let mut offset = 0
+    while offset < text.len {
+        if byte_at(text, offset) == 96 && !backslash_escaped(text, offset) { count += 1 }
+        offset += 1
+    }
+    return count % 2 == 1
+}
+
+fn backslash_escaped(text: String, at: i64) -> bool {
+    let mut offset = at
+    while offset > 0 && byte_at(text, offset - 1) == 92 { offset -= 1 }
+    return (at - offset) % 2 == 1
+}
+
 fn apply_spacing(draft: TypingDraft) -> Result[TypingDraft, EngineErr] {
+    if pending_code_span(draft.block.inline().text()) { return Ok(draft) }
     let edits = cjk_latin_spacing(draft.block.inline().text())
     defer edits.destroy()
     let mut next = draft
