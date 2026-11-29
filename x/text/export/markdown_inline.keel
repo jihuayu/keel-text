@@ -353,6 +353,20 @@ struct InlineScan {
     remaining: i64,
 }
 
+fn crosses_link_label(text: String, start: i64, end: i64) -> bool {
+    let mut offset = start
+    while offset + 1 < end {
+        let byte = at_byte(text, offset)
+        if byte == 92 && ascii_punctuation(at_byte(text, offset + 1)) {
+            offset += 2
+            continue
+        }
+        if byte == 93 && at_byte(text, offset + 1) == 40 { return true }
+        offset += 1
+    }
+    return false
+}
+
 fn inline_html_tags(text: String, start: i64) -> Option[(String, String, Mark)] {
     if token_at(text, start, CODE_HTML_OPEN) { return Some((CODE_HTML_OPEN, CODE_HTML_CLOSE, Mark.Code)) }
     if token_at(text, start, MATH_HTML_OPEN) { return Some((MATH_HTML_OPEN, MATH_HTML_CLOSE, Mark.InlineMath)) }
@@ -410,8 +424,13 @@ impl InlineScan {
                 continue
             }
             if open == 91 && byte == 36 {
-                if let Some(end) = self.math_end(text, offset) { offset = end + 1 }
-                else { offset += byte_run(text, offset, 36) }
+                if let Some(end) = self.math_end(text, offset) {
+                    if !crosses_link_label(text, offset + 1, end) {
+                        offset = end + 1
+                        continue
+                    }
+                }
+                offset += byte_run(text, offset, 36)
                 continue
             }
             if open == 91 && byte == 60 {

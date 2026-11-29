@@ -142,6 +142,17 @@ fn markdown_inline_math() {
     assert_eq(cell.inline().text(), "a\\|b")
     assert_msg(table.equals(import_markdown(export_markdown(table))), "escaped table pipes preserve TeX backslashes")
 
+    let adjacent = import_markdown("[US$5](a) [US$6](b)")
+    let links = adjacent.root(0) orelse { return assert_msg(false, "missing adjacent links") }
+    assert_eq(links.inline().span_count(), 3)
+    let first = links.inline().span(0) orelse { return assert_msg(false, "missing first link") }
+    assert_eq(first.text(), "US$5")
+    assert_msg(first.marks().equals(MarkSet.from_marks([Mark.Link("a")])), "first link keeps its destination")
+    let second = links.inline().span(2) orelse { return assert_msg(false, "missing second link") }
+    assert_eq(second.text(), "US$6")
+    assert_msg(second.marks().equals(MarkSet.from_marks([Mark.Link("b")])), "second link keeps its destination")
+    assert_msg(adjacent.equals(import_markdown(export_markdown(adjacent))), "adjacent links round-trip")
+
     let marks = MarkSet.from_marks([Mark.InlineMath])
     let payload = InlineSpan.create(" x$y\r\nz &amp; </span> \\", marks) orelse {
         return assert_msg(false, "invalid math fixture")
