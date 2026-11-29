@@ -5,3 +5,4 @@ package x.text.export
 import common
 import markdown_inline
 import markdown
+import html
