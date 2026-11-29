@@ -6,7 +6,11 @@ import transaction
 import intents
 
 import std.collections.{Vec}
-import x.text.doc.{BlockDelta, Document, Selection, compute_block_delta}
+import x.text.doc.{
+    Block, BlockDelta, BlockKind, Document, InlineContent, Mark, MarkSet, Selection,
+    stable_hash_string, compute_block_delta,
+}
+import x.text.rules.{RulePolicy, TableEdit}
 
 pub struct EngineState {
     frame: EditFrame,
@@ -54,7 +58,8 @@ impl EngineState {
             config: self.config, timestamp_ms: self.timestamp_ms,
             undo_depth: self.undo_depth(), redo_depth: self.redo_depth(),
             undo_group: intent_group(self.undo_entry()), redo_group: intent_group(self.redo_entry()),
-            coalescing_open: self.can_coalesce,
+            coalescing_open: self.can_coalesce, undo_digest: history_digest(self.undo_stack),
+            redo_digest: history_digest(self.redo_stack),
         }
     }
 
@@ -99,6 +104,237 @@ struct HistorySteps {
 struct HistoryStep {
     tx: Transaction,
     rest: HistorySteps,
+}
+
+const HISTORY_DIGEST_SEED: u64 = 1099511628211
+
+fn mix_digest(hash: u64, value: u64) -> u64 {
+    return (hash ^ value).wrapping_mul(HISTORY_DIGEST_SEED)
+}
+
+fn digest_string(hash: u64, text: String) -> u64 {
+    return mix_digest(hash, stable_hash_string(text))
+}
+
+fn digest_option(hash: u64, present: bool, value: u64) -> u64 {
+    return mix_digest(mix_digest(hash, if present { 1 } else { 0 }), value)
+}
+
+fn digest_u64_option(hash: u64, value: Option[u64]) -> u64 {
+    return match value {
+        Some(raw) => digest_option(hash, true, raw),
+        None => digest_option(hash, false, 0),
+    }
+}
+
+fn digest_source(hash: u64, source: UndoSource) -> u64 {
+    return match source {
+        UndoSource.Human => mix_digest(hash, 1),
+        UndoSource.System => mix_digest(hash, 2),
+        UndoSource.Agent(name) => digest_string(mix_digest(hash, 3), name),
+    }
+}
+
+fn digest_group(hash: u64, group: Option[u64]) -> u64 {
+    return digest_u64_option(hash, group)
+}
+
+fn digest_selection(hash: u64, selection: Option[Selection]) -> u64 {
+    return match selection {
+        Some(Selection.Text(anchor, focus)) =>
+            mix_digest(mix_digest(mix_digest(mix_digest(mix_digest(hash, 1),
+                anchor.block_id.raw), anchor.byte_offset as u64), focus.block_id.raw), focus.byte_offset as u64),
+        Some(Selection.Node(id)) => mix_digest(mix_digest(hash, 2), id.raw),
+        Some(Selection.CellGrid(table, r0, c0, r1, c1)) =>
+            mix_digest(mix_digest(mix_digest(mix_digest(mix_digest(mix_digest(hash, 3), table.raw),
+                r0 as u64), c0 as u64), r1 as u64), c1 as u64),
+        None => mix_digest(hash, 0),
+    }
+}
+
+fn digest_ghosts(hash: u64, ghosts: Ghosts) -> u64 {
+    let mut next = mix_digest(hash, ghosts.count() as u64)
+    let mut index = 0
+    while let Some(ghost) = ghosts.get(index) {
+        next = mix_digest(mix_digest(next, ghost.block_id.raw), ghost.notation.offset as u64)
+        next = digest_string(next, ghost.notation.marker)
+        index += 1
+    }
+    return next
+}
+
+fn digest_range(hash: u64, range: TextRange) -> u64 {
+    return mix_digest(mix_digest(hash, range.start as u64), range.end as u64)
+}
+
+fn digest_policy(hash: u64, policy: RulePolicy) -> u64 {
+    let mut next = mix_digest(mix_digest(mix_digest(hash,
+        if policy.markdown { 1 } else { 0 }), if policy.spacing { 1 } else { 0 }),
+        if policy.inline_tags { 1 } else { 0 })
+    match policy.pairs {
+        Some(pairs) => {
+            next = mix_digest(next, 1)
+            for pair in pairs {
+                next = digest_string(next, pair.open)
+                next = digest_string(next, pair.close)
+            }
+        },
+        None => { next = mix_digest(next, 0) },
+    }
+    return next
+}
+
+fn digest_edit(hash: u64, edit: TableEdit) -> u64 {
+    return match edit {
+        TableEdit.SetCells(cells) => digest_blocks(mix_digest(hash, 1), cells.blocks),
+        TableEdit.InsertRow(row, cells) =>
+            digest_blocks(mix_digest(mix_digest(hash, 2), row as u64), cells.blocks),
+        TableEdit.DeleteRow(row) => mix_digest(mix_digest(hash, 3), row as u64),
+        TableEdit.InsertColumn(col, cells) =>
+            digest_blocks(mix_digest(mix_digest(hash, 4), col as u64), cells.blocks),
+        TableEdit.DeleteColumn(col) => mix_digest(mix_digest(hash, 5), col as u64),
+        TableEdit.SetCell(row, col, content) =>
+            digest_inline(mix_digest(mix_digest(mix_digest(hash, 6), row as u64), col as u64), content),
+    }
+}
+
+fn digest_inline(hash: u64, content: InlineContent) -> u64 {
+    let mut next = mix_digest(hash, content.span_count() as u64)
+    let mut index = 0
+    while let Some(span) = content.span(index) {
+        next = digest_string(next, span.text())
+        next = digest_marks(next, span.marks())
+        index += 1
+    }
+    return next
+}
+
+fn digest_marks(hash: u64, marks: MarkSet) -> u64 {
+    let mut next = mix_digest(hash, marks.bits() as u64)
+    let links = marks.links()
+    defer links.destroy()
+    let tags = marks.tags()
+    defer tags.destroy()
+    for link in links { next = digest_string(next, link) }
+    for tag in tags { next = digest_string(next, tag) }
+    return next
+}
+
+fn digest_blocks(hash: u64, blocks: Vec[Block]) -> u64 {
+    let mut next = mix_digest(hash, blocks.len() as u64)
+    for block in blocks { next = digest_block(next, block) }
+    return next
+}
+
+fn digest_block(hash: u64, block: Block) -> u64 {
+    let mut next = mix_digest(mix_digest(hash, block.id().raw), block.local_hash())
+    next = digest_string(next, block.inline().text())
+    next = mix_digest(next, block.child_count() as u64)
+    next = match block.kind() {
+        BlockKind.Table(rows, cols) => mix_digest(mix_digest(next, rows as u64), cols as u64),
+        BlockKind.Heading(level) => mix_digest(next, level as u64),
+        BlockKind.CodeFence(language) => digest_string(next, language),
+        BlockKind.Figure(src, caption) => digest_string(digest_string(next, src), caption),
+        _ => next,
+    }
+    let mut index = 0
+    while let Some(child) = block.child(index) {
+        next = digest_block(next, child)
+        index += 1
+    }
+    return next
+}
+
+fn digest_restore(hash: u64, restore: BlockRestore) -> u64 {
+    return digest_ghosts(digest_selection(digest_block(hash, restore.block), restore.selection), restore.ghosts)
+}
+
+fn digest_siblings(hash: u64, restore: SiblingRestore) -> u64 {
+    let mut next = mix_digest(mix_digest(hash, restore.parent.raw), restore.start as u64)
+    next = mix_digest(next, restore.count as u64)
+    next = digest_blocks(next, restore.blocks)
+    return digest_ghosts(digest_selection(next, restore.selection), restore.ghosts)
+}
+
+fn digest_step(hash: u64, step: TxStep) -> u64 {
+    return match step {
+        TxStep.ReplaceText(id, range, content) =>
+            digest_inline(digest_range(mix_digest(mix_digest(hash, 1), id.raw), range), content),
+        TxStep.ToggleMark(id, range, mark) =>
+            digest_mark(digest_range(mix_digest(mix_digest(hash, 2), id.raw), range), mark),
+        TxStep.SetMark(id, range, mark) =>
+            digest_mark(digest_range(mix_digest(mix_digest(hash, 3), id.raw), range), mark),
+        TxStep.ClearMark(id, range, mark) =>
+            digest_mark(digest_range(mix_digest(mix_digest(hash, 4), id.raw), range), mark),
+        TxStep.SetSelection(selection) => digest_selection(mix_digest(hash, 5), selection),
+        TxStep.TypeText(id, range, typed, policy) =>
+            digest_policy(digest_range(digest_string(mix_digest(mix_digest(hash, 6), id.raw),
+                typed), range), policy),
+        TxStep.Backspace(id, caret, policy) =>
+            digest_policy(mix_digest(mix_digest(mix_digest(hash, 7), id.raw), caret as u64), policy),
+        TxStep.SplitBlock(id, offset, new_id) => {
+            let next = mix_digest(mix_digest(mix_digest(hash, 8), id.raw), offset as u64)
+            mix_digest(next, new_id.raw)
+        },
+        TxStep.JoinBlocks(left, right) =>
+            mix_digest(mix_digest(mix_digest(hash, 9), left.raw), right.raw),
+        TxStep.IndentBlock(id) => mix_digest(mix_digest(hash, 10), id.raw),
+        TxStep.OutdentBlock(id) => mix_digest(mix_digest(hash, 11), id.raw),
+        TxStep.SetBlockKind(id, kind) => digest_kind(mix_digest(mix_digest(hash, 12), id.raw), kind),
+        TxStep.EditTable(id, edit) => digest_edit(mix_digest(mix_digest(hash, 13), id.raw), edit),
+        TxStep.RestoreBlock(restore) => digest_restore(mix_digest(hash, 14), restore),
+        TxStep.RestoreSiblings(restore) => digest_siblings(mix_digest(hash, 15), restore),
+    }
+}
+
+fn digest_kind(hash: u64, kind: BlockKind) -> u64 {
+    return mix_digest(hash, kind.hash())
+}
+
+fn digest_mark(hash: u64, mark: Mark) -> u64 {
+    return match mark {
+        Mark.Bold => mix_digest(hash, 1),
+        Mark.Italic => mix_digest(hash, 2),
+        Mark.Code => mix_digest(hash, 3),
+        Mark.Strike => mix_digest(hash, 4),
+        Mark.Highlight => mix_digest(hash, 5),
+        Mark.InlineMath => mix_digest(hash, 8),
+        Mark.Link(url) => digest_string(mix_digest(hash, 7), url),
+        Mark.InlineTag(name) => digest_string(mix_digest(hash, 9), name),
+    }
+}
+
+fn digest_transaction(hash: u64, tx: Transaction) -> u64 {
+    let mut next = mix_digest(mix_digest(hash, tx.step_count() as u64), tx.timestamp_ms)
+    next = digest_group(next, tx.group)
+    next = digest_source(next, tx.source)
+    let mut index = 0
+    while let Some(step) = tx.step(index) {
+        next = digest_step(next, step)
+        index += 1
+    }
+    return next
+}
+
+fn digest_steps(hash: u64, steps: HistorySteps) -> u64 {
+    let mut next = hash
+    let mut cursor = steps
+    while let Some(step) = cursor.head() {
+        next = digest_transaction(next, step.tx)
+        cursor = step.rest
+    }
+    return next
+}
+
+fn history_digest(stack: Vec[HistoryEntry]) -> u64 {
+    let mut hash = mix_digest(HISTORY_DIGEST_SEED, stack.len() as u64)
+    for entry in stack {
+        hash = digest_source(hash, entry.source)
+        hash = digest_group(hash, entry.group)
+        hash = mix_digest(mix_digest(hash, entry.first_timestamp_ms), entry.last_timestamp_ms)
+        hash = digest_steps(hash, entry.inverses)
+    }
+    return hash
 }
 
 impl HistorySteps {

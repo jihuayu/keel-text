@@ -185,12 +185,46 @@ fn verify_collision() {
     }
 }
 
+fn divergent_history_state(initial: String) -> EngineState {
+    let id = NodeId.create(1)
+    let document = some(Document.create([paragraph(1, initial)]))
+    let start = success(EngineState.create(document, None, history_config(4, 0)))
+    return success(apply(start, Transaction.create([
+        TxStep.ReplaceText(id, bytes(0, 1), plain("z")),
+    ], UndoSource.Human, 20)))
+}
+
+fn verify_history_contents() {
+    let id = NodeId.create(1)
+    let left = divergent_history_state("a")
+    let right = divergent_history_state("b")
+    assert_msg(left.document().equals(right.document()), "fixture documents converge")
+    assert_msg(!left.checkpoint().equals(right.checkpoint()), "checkpoint includes inverse history contents")
+    let suffix = success(apply(left, Transaction.create([
+        TxStep.SetSelection(Some(caret(id, 0))),
+    ], UndoSource.Human, 21)))
+    let entry = some(suffix.intent_log().latest())
+    match replay_entry(right, entry, 21) {
+        Err(ReplayErr.BeforeMismatch(_)) => {},
+        _ => { assert_msg(false, "divergent undo history must reject a replay suffix") },
+    }
+    let left_undone = success(undo(suffix, UndoSource.Human, 22))
+    assert_eq(some(left_undone.document().block(id)).inline().text(), "a")
+    let right_undone = success(undo(right, UndoSource.Human, 21))
+    let left_redo = success(redo(left_undone, UndoSource.Human, 22))
+    let right_redo = success(redo(right_undone, UndoSource.Human, 22))
+    assert_msg(left_redo.document().equals(right_redo.document()), "redo fixtures converge")
+    assert_msg(!left_redo.checkpoint().equals(right_redo.checkpoint()), "checkpoint includes redo history contents")
+}
+
 test "direct and stepwise replay agree under a seekable clock" { verify_replay() }
 test "replay rejects missing entries, wrong timestamps and divergent checkpoints" { verify_replay_rejections() }
 test "replay checks document equality even when its hash collides" { verify_collision() }
+test "replay checkpoints include persistent history contents" { verify_history_contents() }
 
 fn main() {
     verify_replay()
     verify_replay_rejections()
     verify_collision()
+    verify_history_contents()
 }

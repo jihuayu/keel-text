@@ -44,6 +44,10 @@ pub struct IntentCheckpoint {
     pub undo_group: Option[IntentGroup],
     pub redo_group: Option[IntentGroup],
     pub coalescing_open: bool,
+    // Deterministic digest of both persistent history stacks. Stack depth and
+    // top-group metadata alone cannot distinguish inverse contents.
+    pub undo_digest: u64,
+    pub redo_digest: u64,
 }
 
 impl IntentCheckpoint {
@@ -52,6 +56,7 @@ impl IntentCheckpoint {
             self.undo_depth == other.undo_depth &&
             self.redo_depth == other.redo_depth && self.undo_group == other.undo_group &&
             self.redo_group == other.redo_group && self.coalescing_open == other.coalescing_open &&
+            self.undo_digest == other.undo_digest && self.redo_digest == other.redo_digest &&
             self.selection == other.selection && self.ghosts.equals(other.ghosts) &&
             self.document.equals(other.document)
     }
