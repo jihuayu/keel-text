@@ -4,7 +4,7 @@ package tests.doc
 
 import x.text.doc.{
     Block, BlockKind, Document, InlineContent, InlineSpan, Mark, MarkInterner, MarkSet, NodeId, NodeIdAllocator,
-    stable_hash_string, utf8_to_utf16_offset, utf16_to_utf8_offset,
+    Selection, TextPosition, stable_hash_string, utf8_to_utf16_offset, utf16_to_utf8_offset,
 }
 
 test "node ids are zero-reserved and monotonic" {
@@ -334,4 +334,70 @@ test "the block index preserves high-bit IDs and canonical hashes on removal" {
     let rebuilt = Document.create([a]) orelse { assert_msg(false, "rebuild single root") return }
     assert_msg(remaining.equals(rebuilt), "index compression keeps one canonical structure")
     assert_eq(remaining.hash(), rebuilt.hash())
+}
+
+test "text selections normalize by tree order and then byte offset" {
+    let child = text_block(90, BlockKind.Paragraph, "A你😀B")
+    let sibling = text_block(2, BlockKind.Paragraph, "side")
+    let node = text_block(8, BlockKind.Quote, "quote").with_children([child, sibling])
+    let tail = text_block(1, BlockKind.Paragraph, "tail")
+    let document = Document.create([node, tail]) orelse { assert_msg(false, "create document") return }
+    let head = TextPosition.create(child.id(), 1)
+    let end = TextPosition.create(child.id(), 8)
+    let backward = Selection.Text(end, head)
+    assert_msg(backward.normalized(document) == Some(Selection.Text(head, end)), "normalize offsets")
+    assert_msg(backward == Selection.Text(end, head), "preserve the original direction")
+    assert_msg(Selection.Text(head, head).normalized(document) == Some(Selection.Text(head, head)),
+        "collapsed caret is stable")
+    let other = TextPosition.create(sibling.id(), 0)
+    assert_msg(Selection.Text(other, end).normalized(document) == Some(Selection.Text(end, other)),
+        "siblings follow tree order even when IDs decrease")
+    let last = TextPosition.create(tail.id(), 0)
+    assert_msg(Selection.Text(last, end).normalized(document) == Some(Selection.Text(end, last)),
+        "descendants precede the next root")
+    let parent = TextPosition.create(node.id(), 5)
+    assert_msg(Selection.Text(end, parent).normalized(document) == Some(Selection.Text(parent, end)),
+        "a parent precedes its children")
+}
+
+test "text selection positions bridge UTF-16 and reject invalid boundaries" {
+    let block = text_block(4, BlockKind.Paragraph, "").with_inline(InlineContent.create([
+        InlineSpan.create("你", MarkSet.single(Mark.Bold)),
+        InlineSpan.create("😀Z", MarkSet.empty()),
+    ]))
+    let document = Document.create([block]) orelse { assert_msg(false, "create document") return }
+    let point = TextPosition.from_utf16(document, block.id(), 3) orelse {
+        assert_msg(false, "convert an offset across spans")
+        return
+    }
+    assert_eq(point.byte_offset, 7)
+    assert_eq(point.utf16_offset(document) orelse -1, 3)
+    assert_msg(TextPosition.from_utf16(document, block.id(), 2) == None, "reject half a surrogate pair")
+    assert_msg(TextPosition.from_utf16(document, block.id(), 5) == None, "reject past the end")
+    let continuation = TextPosition.create(block.id(), 1)
+    assert_msg(Selection.Text(point, continuation).normalized(document) == None, "reject a continuation byte")
+    let missing = TextPosition.create(NodeId.create(999), 0)
+    assert_msg(Selection.Text(point, missing).normalized(document) == None, "reject an unknown block")
+}
+
+test "node and cell-grid selections validate and normalize independently" {
+    let table = text_block(11, BlockKind.Table(4, 5), "")
+    let paragraph = text_block(12, BlockKind.Paragraph, "")
+    let document = Document.create([table, paragraph]) orelse {
+        assert_msg(false, "create document")
+        return
+    }
+    let node = Selection.Node(paragraph.id())
+    assert_msg(node.normalized(document) == Some(node), "node stays selected")
+    assert_msg(Selection.Node(NodeId.nil()).normalized(document) == None, "nil is not a selectable node")
+    let grid = Selection.CellGrid(table.id(), 3, 0, 1, 4)
+    let rectangle = Selection.CellGrid(table.id(), 1, 0, 3, 4)
+    assert_msg(grid.normalized(document) == Some(rectangle), "normalize both axes independently")
+    let diagonal = Selection.CellGrid(table.id(), 3, 4, 1, 0)
+    assert_msg(diagonal.normalized(document) == Some(rectangle), "normalize two reversed axes")
+    let single = Selection.CellGrid(table.id(), 0, 0, 0, 0)
+    assert_msg(single.normalized(document) == Some(single), "single cell is stable")
+    assert_msg(Selection.CellGrid(table.id(), 0, 0, 4, 0).normalized(document) == None, "row out of bounds")
+    assert_msg(Selection.CellGrid(table.id(), 0, -1, 0, 0).normalized(document) == None, "negative column")
+    assert_msg(Selection.CellGrid(paragraph.id(), 0, 0, 0, 0).normalized(document) == None, "requires a table")
 }
