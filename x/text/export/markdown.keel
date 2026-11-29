@@ -35,6 +35,12 @@ fn fence_close(line: String, fence: Fence) -> bool {
 
 fn block_indent(line: String) -> i64 { return byte_run(line, 0, 32) }
 
+fn quote_body_start(line: String) -> Option[i64] {
+    let indent = block_indent(line)
+    if indent > 3 || at_byte(line, indent) != 62 { return None }
+    return Some(if horizontal_space_byte(at_byte(line, indent + 1)) { indent + 2 } else { indent + 1 })
+}
+
 fn heading_level(line: String) -> i64 {
     let level = byte_run(line, 0, 35)
     if level > 6 || (level < line.len && !horizontal_space_byte(at_byte(line, level))) { return 0 }
@@ -180,9 +186,10 @@ fn setext_level(line: String) -> i64 {
     return 0
 }
 
-fn starts_block(line: String) -> bool {
-    return heading_level(line) > 0 || fence_open(line) != None || is_thematic_break(line) ||
-        math_fence_width(line) > 0 || at_byte(line, 0) == 62 || list_marker(line) != None || token_at(line, 0, "![")
+fn starts_block(line: String, trimmed: String) -> bool {
+    return heading_level(trimmed) > 0 || fence_open(trimmed) != None || is_thematic_break(trimmed) ||
+        math_fence_width(trimmed) > 0 || quote_body_start(line) != None ||
+        list_marker(trimmed) != None || token_at(trimmed, 0, "![")
 }
 
 fn lines_between(lines: Vec[String], start: i64, end: i64) -> String {
@@ -215,7 +222,7 @@ impl MarkdownParser {
         let mut end = start + 2
         while end < lines.len() && self.cell_budget >= columns {
             let line = trim_horizontal(lines[end])
-            if line == "" || starts_block(line) { break }
+            if line == "" || starts_block(lines[end], line) { break }
             let row = table_parts(line) orelse { break }
             self.append_cells(row, columns, cells)
             row.destroy()
@@ -274,10 +281,9 @@ impl MarkdownParser {
         let mut end = start
         let mut kind = BlockKind.Quote
         let mut title = InlineContent.empty()
-        while end < lines.len() && block_indent(lines[end]) <= 3 {
-            let line = trim_horizontal(lines[end])
-            if at_byte(line, 0) != 62 { break }
-            let body_at = if horizontal_space_byte(at_byte(line, 1)) { 2 } else { 1 }
+        while end < lines.len() {
+            let line = lines[end]
+            let body_at = quote_body_start(line) orelse { break }
             let body = raw_slice(line, body_at, line.len)
             if end == start && token_at(body, 0, "[!") {
                 let mut marker_end = 2
@@ -294,12 +300,7 @@ impl MarkdownParser {
                 }
             }
             // Preserve indentation inside quoted code and nested lists.
-            let original = lines[end]
-            let original_start = block_indent(original)
-            let original_body = if horizontal_space_byte(at_byte(original, original_start + 1)) {
-                original_start + 2
-            } else { original_start + 1 }
-            inner.push(raw_slice(original, original_body, original.len))
+            inner.push(body)
             end += 1
         }
         let children = self.blocks(inner, 0, depth + 1)
@@ -315,8 +316,13 @@ impl MarkdownParser {
             if line == "" { offset += 1; continue }
             if depth < MARKDOWN_NESTING_LIMIT {
                 let (block, end) = self.block(lines, offset, depth)
-                blocks.push(block)
-                offset = end
+                if end > offset {
+                    blocks.push(block)
+                    offset = end
+                } else {
+                    blocks.push(Block.leaf(self.ids.allocate(), BlockKind.Paragraph, plain_content(lines[offset])))
+                    offset += 1
+                }
             } else {
                 let text = lines_between(lines, offset, lines.len())
                 blocks.push(Block.leaf(self.ids.allocate(), BlockKind.Paragraph, plain_content(text)))
@@ -353,7 +359,7 @@ impl MarkdownParser {
         if is_thematic_break(line) {
             return (Block.leaf(self.ids.allocate(), BlockKind.ThematicBreak, InlineContent.empty()), next)
         }
-        if at_byte(line, 0) == 62 { return self.quote(lines, start, depth) }
+        if quote_body_start(lines[start]) != None { return self.quote(lines, start, depth) }
         if let Some(marker) = list_marker(lines[start]) { return self.list(lines, start, marker.kind, depth) }
         if token_at(line, 0, "![") {
             if let Some(resource) = markdown_resource(line, 1) {
@@ -382,7 +388,7 @@ impl MarkdownParser {
         let mut end = next
         while end < lines.len() {
             let body = trim_horizontal(lines[end])
-            if body == "" || starts_block(body) { break }
+            if body == "" || starts_block(lines[end], body) { break }
             if end + 1 < lines.len() && table_width(body, lines[end + 1]) > 0 { break }
             end += 1
         }
