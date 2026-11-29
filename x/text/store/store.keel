@@ -2,5 +2,7 @@
 
 package x.text.store
 
+import backup
+import records
 import notebook
 import search

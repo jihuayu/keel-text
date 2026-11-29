@@ -8,6 +8,10 @@ import std.collections.{HashMap, Vec}
 import x.sqlite.{SqliteDb, SqliteRows, SqliteValue}
 import x.text.doc.{Block, Document, NodeId}
 
+// Documents are stored recursively. Bound both construction and verification
+// so a corrupt on-disk parent chain cannot exhaust the native stack.
+pub const MAX_DOCUMENT_DEPTH = 64
+
 pub struct NoteVersion {
     pub revision: i64,
     pub intent_seq: i64,
@@ -70,14 +74,16 @@ fn load_document(db: SqliteDb, note_id: String) -> Result[Document, StoreErr] {
     }
     let roots = Vec[Block].with_capacity(ids.len())
     defer roots.destroy()
-    for id in ids { roots.push(try load_block(rows, indices, id, NodeId.nil())) }
+    for id in ids { roots.push(try load_block(rows, indices, id, NodeId.nil(), 1)) }
     if indices.len() != 0 { return Err(StoreErr.Corrupt("unreachable blocks")) }
     let result = try with_slice[Block, Option[Document]](roots, |items| Document.create(items))
     let document = result orelse { return Err(StoreErr.Corrupt("invalid document tree")) }
     return Ok(document)
 }
 
-fn load_block(rows: SqliteRows, indices: HashMap[u64, i64], id: NodeId, parent: NodeId) -> Result[Block, StoreErr] {
+fn load_block(rows: SqliteRows, indices: HashMap[u64, i64], id: NodeId, parent: NodeId,
+    depth: i64) -> Result[Block, StoreErr] {
+    if depth > MAX_DOCUMENT_DEPTH { return Err(StoreErr.Corrupt("document nesting exceeds its limit")) }
     let row = indices.remove(id.raw) orelse { return Err(StoreErr.Corrupt("missing or repeated block")) }
     if (try integer(rows, row, 1)) as u64 != parent.raw { return Err(StoreErr.Corrupt("block parent mismatch")) }
     let bytes = rows.get_bytes(row, 2) orelse { return Err(StoreErr.Corrupt("missing block payload")) }
@@ -85,10 +91,31 @@ fn load_block(rows: SqliteRows, indices: HashMap[u64, i64], id: NodeId, parent: 
     defer record.children.destroy()
     let children = Vec[Block].with_capacity(record.children.len())
     defer children.destroy()
-    for child in record.children { children.push(try load_block(rows, indices, child, id)) }
+    for child in record.children { children.push(try load_block(rows, indices, child, id, depth + 1)) }
     let kind = record.kind
     let inline = record.inline
     let result = try with_slice[Block, Option[Block]](children, |items| Block.create(id, kind, inline, items))
     let block = result orelse { return Err(StoreErr.Corrupt("invalid block")) }
     return Ok(block)
+}
+
+fn validate_document_depth(document: Document) -> Result[void, StoreErr] {
+    let mut pos = 0
+    while pos < document.root_count() {
+        let root = document.root(pos) orelse { return Err(StoreErr.Corrupt("missing root")) }
+        try validate_block_depth(root, 1)
+        pos += 1
+    }
+    return Ok(void)
+}
+
+fn validate_block_depth(block: Block, depth: i64) -> Result[void, StoreErr] {
+    if depth > MAX_DOCUMENT_DEPTH { return Err(StoreErr.InvalidInput("document nesting exceeds its limit")) }
+    let mut pos = 0
+    while pos < block.child_count() {
+        let child = block.child(pos) orelse { return Err(StoreErr.Corrupt("missing child")) }
+        try validate_block_depth(child, depth + 1)
+        pos += 1
+    }
+    return Ok(void)
 }

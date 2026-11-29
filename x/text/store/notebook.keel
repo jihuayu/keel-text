@@ -68,6 +68,7 @@ impl Store {
 
     pub fn create_note(self, note_id: String, title: String, metadata: String, document: Document) -> Result[WriteResult, StoreErr] {
         try validate_note_fields(note_id, title, metadata)
+        try validate_document_depth(document)
         let db = self.db
         try db.begin_immediate()
         defer rollback(db)
@@ -100,6 +101,7 @@ impl Store {
     // and base document must describe the persisted note.
     pub fn apply_edit(self, note_id: String, expected: NoteVersion, before: Document, after: Document) -> Result[WriteResult, StoreErr] {
         try validate_note_id(note_id)
+        try validate_document_depth(after)
         let db = self.db
         try db.begin_immediate()
         defer rollback(db)
