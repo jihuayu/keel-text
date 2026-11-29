@@ -3,7 +3,8 @@
 package tests.doc
 
 import x.text.doc.{
-    Mark, MarkInterner, MarkSet, NodeId, NodeIdAllocator, stable_hash_string,
+    InlineContent, InlineSpan, Mark, MarkInterner, MarkSet, NodeId, NodeIdAllocator,
+    stable_hash_string, utf8_to_utf16_offset, utf16_to_utf8_offset,
 }
 
 test "node ids are zero-reserved and monotonic" {
@@ -111,4 +112,106 @@ test "mark hashing preserves the link and tag boundary" {
     let right = MarkSet.from_marks([Mark.Link("a"), Mark.InlineTag("b"), Mark.InlineTag("c")])
     assert_msg(!left.equals(right), "different payload categories")
     assert_msg(left.hash() != right.hash(), "payload boundaries are hashed")
+}
+
+test "inline runs normalize by structural mark equality" {
+    let mut interner = MarkInterner.create()
+    let bold = interner.intern([Mark.Bold, Mark.Italic])
+    let equivalent = MarkSet.from_marks([Mark.Italic, Mark.Bold])
+    let plain = interner.intern([])
+    let content = InlineContent.create([
+        InlineSpan.create("你", bold),
+        InlineSpan.create("", plain),
+        InlineSpan.create("😀", equivalent),
+        InlineSpan.create("a", plain),
+        InlineSpan.create("界", plain),
+        InlineSpan.create("b", bold),
+    ])
+    let canonical = InlineContent.create([
+        InlineSpan.create("你😀", equivalent),
+        InlineSpan.create("a界", plain),
+        InlineSpan.create("b", equivalent),
+    ])
+    assert_eq(content.span_count(), 3)
+    assert_eq(content.text(), "你😀a界b")
+    assert_eq(content.byte_len(), 12)
+    assert_eq(content.utf16_len(), 6)
+    assert_eq(content.hash(), canonical.hash())
+    assert_msg(content.equals(canonical), "equivalent input partitions have one structure")
+    assert_msg(!content.equals(InlineContent.plain(content.text())), "marks are structural")
+    assert_eq(InlineContent.plain("").span_count(), 0)
+}
+
+test "inline splitting preserves marks and merges again at the join" {
+    let bold = MarkSet.single(Mark.Bold)
+    let content = InlineContent.create([
+        InlineSpan.create("A你😀B", bold),
+        InlineSpan.create("界", MarkSet.empty()),
+    ])
+    let (left, right) = content.split_at_utf16(4) orelse {
+        assert_msg(false, "split after the surrogate pair")
+        return
+    }
+    assert_eq(left.text(), "A你😀")
+    assert_eq(right.text(), "B界")
+    assert_msg(left.concat(right).equals(content), "rejoining merges the boundary run")
+    let (left_bytes, right_bytes) = content.split_at_byte(8) orelse {
+        assert_msg(false, "split at the same byte boundary")
+        return
+    }
+    assert_msg(left.equals(left_bytes) && right.equals(right_bytes), "both split coordinates agree")
+    let (before, after) = content.split_at_byte(9) orelse {
+        assert_msg(false, "split between spans")
+        return
+    }
+    assert_eq(before.span_count(), 1)
+    assert_eq(after.span_count(), 1)
+    assert_eq(after.text(), "界")
+    assert_eq(content.utf16_to_byte(5) orelse -1, 9)
+    assert_eq(content.byte_to_utf16(12) orelse -1, 6)
+    if let Some(_) = content.split_at_byte(2) { assert_msg(false, "reject a UTF-8 continuation byte") }
+    if let Some(_) = content.split_at_utf16(3) { assert_msg(false, "reject half a surrogate pair") }
+    if let Some(_) = content.split_at_byte(-1) { assert_msg(false, "reject negative offsets") }
+    if let Some(_) = content.split_at_utf16(7) { assert_msg(false, "reject offsets after the end") }
+    let (empty, whole) = content.split_at_byte(0) orelse {
+        assert_msg(false, "zero is a valid boundary")
+        return
+    }
+    assert_eq(empty.span_count(), 0)
+    assert_msg(whole.equals(content), "splitting at zero leaves the full suffix")
+    let (full, tail) = content.split_at_utf16(6) orelse {
+        assert_msg(false, "end is a valid boundary")
+        return
+    }
+    assert_msg(full.equals(content), "splitting at the end leaves the full prefix")
+    assert_eq(tail.span_count(), 0)
+}
+
+test "UTF-8 byte and UTF-16 unit offsets round-trip at scalar boundaries" {
+    let text = "é中😀é"
+    let byte_offsets = [0, 2, 5, 9, 10, 12]
+    let utf16_offsets = [0, 1, 2, 4, 5, 6]
+    let mut index = 0
+    while index < byte_offsets.len {
+        let byte_offset = byte_offsets[index]
+        let utf16_offset = utf16_offsets[index]
+        assert_eq(utf8_to_utf16_offset(text, byte_offset) orelse -1, utf16_offset)
+        assert_eq(utf16_to_utf8_offset(text, utf16_offset) orelse -1, byte_offset)
+        index += 1
+    }
+    assert_msg(utf8_to_utf16_offset(text, 6) == None, "inside the emoji")
+    assert_msg(utf16_to_utf8_offset(text, 3) == None, "inside the surrogate pair")
+    assert_msg(utf8_to_utf16_offset(text, 13) == None, "past the UTF-8 end")
+    assert_msg(utf16_to_utf8_offset(text, -1) == None, "negative coordinate")
+    assert_eq(utf8_to_utf16_offset("", 0) orelse -1, 0)
+    assert_eq(utf16_to_utf8_offset("", 0) orelse -1, 0)
+}
+
+test "normalization and hashing preserve embedded NULs" {
+    let marks = MarkSet.empty()
+    let text = InlineContent.create([InlineSpan.create("a\0", marks), InlineSpan.create("b", marks)])
+    assert_eq(text.byte_len(), 3)
+    assert_eq(text.utf16_len(), 3)
+    assert_msg(text.equals(InlineContent.plain("a\0b")), "NUL survives normalization")
+    assert_msg(stable_hash_string("a\0b") != stable_hash_string("a"), "hash covers all bytes")
 }

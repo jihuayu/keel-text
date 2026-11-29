@@ -3,7 +3,7 @@
 package x.text.doc
 
 import std.collections.{Vec}
-import std.internal.rt.{keel_str_byte_at, keel_str_byte_len}
+import inline
 
 const FNV_OFFSET: u64 = 14695981039346656037
 const FNV_PRIME: u64 = 1099511628211
@@ -15,11 +15,11 @@ fn mix_hash(hash: u64, value: u64) -> u64 {
 
 @pure
 pub fn stable_hash_string(text: String) -> u64 {
-    let len = unsafe { keel_str_byte_len(text) }
+    let len = text.len
     let mut hash = FNV_OFFSET
     let mut index = 0
     while index < len {
-        let byte = unsafe { keel_str_byte_at(text, index) }
+        let byte = text[index]
         hash = mix_hash(hash, byte as u64)
         index += 1
     }
@@ -28,13 +28,13 @@ pub fn stable_hash_string(text: String) -> u64 {
 
 @pure
 fn compare_strings(left: String, right: String) -> i64 {
-    let left_len = unsafe { keel_str_byte_len(left) }
-    let right_len = unsafe { keel_str_byte_len(right) }
+    let left_len = left.len
+    let right_len = right.len
     let limit = if left_len < right_len { left_len } else { right_len }
     let mut index = 0
     while index < limit {
-        let left_byte = unsafe { keel_str_byte_at(left, index) }
-        let right_byte = unsafe { keel_str_byte_at(right, index) }
+        let left_byte = left[index]
+        let right_byte = right[index]
         if left_byte < right_byte {
             return -1
         }
