@@ -3,6 +3,7 @@
 package x.text.export
 
 import common
+import pdf_widths
 
 import std.collections.{Vec}
 import std.fmt.{fmt_i64}
@@ -14,6 +15,8 @@ const PDF_HEIGHT: i64 = 792
 const PDF_MARGIN: i64 = 48
 const PDF_TOP: i64 = PDF_HEIGHT - PDF_MARGIN
 const PDF_FIRST_PAGE: i64 = 7
+const PDF_TAB_SPACES: String = "    "
+const PDF_REPLACEMENT: String = "?"
 
 enum PdfFont {
     Helvetica,
@@ -114,7 +117,7 @@ fn pdf_literal(text: String) -> (String, bool) {
             else if byte >= 128 { pdf_octal(byte) }
             else if byte < 0 {
                 replacement_text = true
-                if code == 9 { "    " } else { "?" }
+                if code == 9 { PDF_TAB_SPACES } else { PDF_REPLACEMENT }
             }
             else { "" }
         let end = offset + (if width > 0 { width } else { 1 })
@@ -140,18 +143,20 @@ fn pdf_text(text: String, x: i64, y: i64, size: i64, font: PdfFont) -> String {
     return "/Span << /ActualText " ++ unicode_pdf_string(text) ++ " >> BDC\n" ++ command ++ "EMC\n"
 }
 
-// Conservative widths in thousandths of an em keep wrapping inside the
-// available space across the built-in proportional faces.
-fn pdf_advance(code: i64, font: PdfFont) -> i64 {
-    if code == 9 { return if font == PdfFont.Courier { 2400 } else { 1200 } }
-    if font == PdfFont.Courier { return 600 }
-    if code == 32 { return 300 }
-    if code == 77 || code == 87 || code == 109 || code == 119 || code == 64 || code == 37 || code >= 127 {
-        return 1050
+fn pdf_glyph_advance(byte: i64, font: PdfFont) -> i64 {
+    let index = byte - 32
+    return match font {
+        PdfFont.Helvetica => PDF_HELVETICA_WIDTHS[index] as i64,
+        PdfFont.Courier => 600,
+        PdfFont.Times => PDF_TIMES_ROMAN_WIDTHS[index] as i64,
+        PdfFont.Bold => PDF_HELVETICA_BOLD_WIDTHS[index] as i64,
     }
-    if code >= 65 && code <= 90 { return 800 }
-    if code == 105 || code == 108 || code == 106 { return 350 }
-    return 660
+}
+
+fn pdf_advance(code: i64, font: PdfFont) -> i64 {
+    if code == 9 { return PDF_TAB_SPACES.len * pdf_glyph_advance(32, font) }
+    let byte = win_ansi(code)
+    return pdf_glyph_advance(if byte < 0 { PDF_REPLACEMENT[0] as i64 } else { byte }, font)
 }
 
 fn pdf_wrap_line(line: String, width: i64, size: i64, font: PdfFont, lines: Vec[String]) -> void {

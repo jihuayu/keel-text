@@ -11,6 +11,7 @@ import x.text.export.{export_pdf, import_markdown}
 test "PDF writes deterministic paginated objects with exact xref and stream offsets" { pdf_multi_page() }
 test "PDF represents an empty document with one valid page" { pdf_empty() }
 test "PDF escapes literal operands and preserves extractable Unicode" { pdf_literal_text() }
+test "PDF wraps using the emitted glyph widths of each font" { pdf_glyph_widths() }
 
 fn require_offset(text: String, token: String, start: i64) -> i64 {
     let offset = find_byte_offset(text, token, start) orelse -1
@@ -130,6 +131,30 @@ fn pdf_literal_text() {
     assert_msg(contains(overflow, "007400610069006C>"), "wrapped Unicode retains trailing text")
 }
 
+fn pdf_glyph_widths() {
+    // Letter pages have 516 pt between the margins. 60 Times-Roman ampersands
+    // at 11 pt fit (60 × 778 × 11 / 1000), while 61 cross the right margin.
+    let body = export_pdf(import_markdown(repeat("&", 71)))
+    assert_msg(contains(body, "BT /F3 11 Tf 48 733 Td (" ++ repeat("&", 60) ++ ") Tj"), "Times-Roman first line fits")
+    assert_msg(contains(body, "BT /F3 11 Tf 48 718 Td (" ++ repeat("&", 11) ++ ") Tj"), "remaining ampersands wrap")
+
+    let heading = export_pdf(import_markdown("# " ++ repeat("&", 35)))
+    assert_msg(contains(heading, " Td (" ++ repeat("&", 32) ++ ") Tj"), "Helvetica Bold ampersands use 722 units")
+    assert_msg(contains(heading, " Td (&&&) Tj"), "bold text continues on the next line")
+
+    let caption = export_pdf(import_markdown("![" ++ repeat("—", 55) ++ "](figure.svg)"))
+    assert_msg(contains(caption, " Td (" ++ repeat("\\227", 51) ++ ") Tj"), "Helvetica WinAnsi em dashes use 1000 units")
+    assert_msg(contains(caption, " Td (" ++ repeat("\\227", 4) ++ ") Tj"), "remaining WinAnsi bytes wrap")
+
+    let fallback = export_pdf(import_markdown(repeat("文", 106)))
+    assert_msg(contains(fallback, " Td (" ++ repeat("?", 105) ++ ") Tj"), "fallback uses the question mark width")
+    assert_msg(contains(fallback, " Td (?) Tj"), "remaining fallback glyph wraps")
+
+    let code = export_pdf(import_markdown("```\n" ++ repeat("\t", 22) ++ "\n```"))
+    assert_msg(contains(code, " Td (" ++ repeat(" ", 84) ++ ") Tj"), "each Courier tab advances four spaces")
+    assert_msg(contains(code, " Td (    ) Tj"), "remaining tab wraps")
+}
+
 fn main() {
     let arguments = args()
     defer arguments.destroy()
@@ -142,4 +167,5 @@ fn main() {
     pdf_multi_page()
     pdf_empty()
     pdf_literal_text()
+    pdf_glyph_widths()
 }
