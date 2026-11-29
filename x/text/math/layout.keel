@@ -3,7 +3,7 @@
 package x.text.math
 
 import std.collections.{Vec}
-import std.math.{is_inf, max_f64, min_f64}
+import std.math.{is_inf, is_nan, max_f64, min_f64}
 import std.mem.{ArenaMgr}
 import std.text.{char_count}
 
@@ -80,8 +80,16 @@ pub fn layout_math_with_font(root: MathNode, mode: MathMode, em: f64, metrics: M
             let builder = MathLayoutBuilder { ops: ops, em: em, metrics: metrics, measure: measure }
             let level = if mode == MathMode.Display { MathStyleLevel.Display } else { MathStyleLevel.Text }
             let measured = builder.node(root, MathStyle { level: level, cramped: false })
-            builder.translate(measured.first_op, measured.end_op, 0.0, measured.box.baseline)
-            MathLayout { box: measured.box, ops: ops }
+            if !math_measured_finite(measured) {
+                empty_math_layout(ops)
+            } else {
+                builder.translate(measured.first_op, measured.end_op, 0.0, measured.box.baseline)
+                if !math_ops_finite(ops) {
+                    empty_math_layout(ops)
+                } else {
+                    MathLayout { box: measured.box, ops: ops }
+                }
+            }
         }
     }
     return layout
@@ -155,6 +163,72 @@ struct MathLayoutBuilder {
 
 fn math_box(w: f64, ascent: f64, descent: f64) -> MathBox {
     return MathBox { w: w, ascent: ascent, descent: descent, baseline: ascent }
+}
+
+fn math_finite(value: f64) -> bool {
+    return !is_nan(value) && !is_inf(value)
+}
+
+fn math_box_finite(box: MathBox) -> bool {
+    return math_finite(box.w) && math_finite(box.ascent) && math_finite(box.descent) &&
+        math_finite(box.baseline)
+}
+
+fn math_point_finite(point: MathPoint) -> bool {
+    return math_finite(point.x) && math_finite(point.y)
+}
+
+fn math_path_finite(path: MathPath) -> bool {
+    if !math_finite(path.x) || !math_finite(path.y) { return false }
+    let mut index = 0
+    while index < path.command_count() {
+        let command = path.command(index) orelse { return false }
+        match command {
+            MathPathCommand.MoveTo(point) => {
+                if !math_point_finite(point) { return false }
+            },
+            MathPathCommand.LineTo(point) => {
+                if !math_point_finite(point) { return false }
+            },
+            MathPathCommand.CubicTo(first, second, third) => {
+                if !math_point_finite(first) || !math_point_finite(second) ||
+                    !math_point_finite(third) { return false }
+            },
+            MathPathCommand.Close => {},
+        }
+        index += 1
+    }
+    return true
+}
+
+fn math_op_finite(op: MathDrawOp) -> bool {
+    return match op {
+        MathDrawOp.GlyphRun(run) => math_finite(run.x) && math_finite(run.y) &&
+            math_finite(run.size) && math_finite(run.advance) && math_finite(run.ascent) &&
+            math_finite(run.descent),
+        MathDrawOp.Rule(rule) => math_finite(rule.x) && math_finite(rule.y) &&
+            math_finite(rule.w) && math_finite(rule.h),
+        MathDrawOp.Path(path) => math_path_finite(path),
+    }
+}
+
+fn math_ops_finite(ops: Vec[MathDrawOp]) -> bool {
+    let mut index = 0
+    while index < ops.len() {
+        let op = ops.get(index) orelse { return false }
+        if !math_op_finite(op) { return false }
+        index += 1
+    }
+    return true
+}
+
+fn math_measured_finite(measured: MathMeasured) -> bool {
+    return math_box_finite(measured.box) && math_finite(measured.italic)
+}
+
+fn empty_math_layout(ops: Vec[MathDrawOp]) -> MathLayout {
+    ops.destroy()
+    return MathLayout { box: math_box(0.0, 0.0, 0.0), ops: Vec[MathDrawOp].create() }
 }
 
 fn math_enclose(bounds: MathBox, inner: MathBox, x: f64, y: f64) -> MathBox {

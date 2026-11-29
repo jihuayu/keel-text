@@ -30,6 +30,7 @@ test "Font metrics control rule placement, run width and script correction" { ch
 test "Scoped parse and layout reclaim arena storage across cycles" { check_allocation_scope() }
 test "Malformed UTF-8 is diagnosed and never reaches glyph measurement" { check_malformed_utf8() }
 test "Unclosed inner TeX matrix leaves the parent closing token" { check_nested_unclosed_matrix() }
+test "Finite em overflow returns the empty layout" { check_nonfinite_layout() }
 
 fn main() {
     check_tex()
@@ -47,6 +48,7 @@ fn main() {
     check_allocation_scope()
     check_malformed_utf8()
     check_nested_unclosed_matrix()
+    check_nonfinite_layout()
 }
 
 fn child(parent: MathNode, index: i64, kind: MathNodeKind) -> MathNode {
@@ -572,6 +574,18 @@ fn check_nested_unclosed_matrix() {
     let complete = parse_math("$$\\begin{pmatrix}\\begin{matrix}a\\end{matrix}\\end{pmatrix}$$", arena)
     assert_eq(complete.diagnostic_count(), 0)
     assert_eq(complete.root.right_delimiter(), ")")
+}
+
+fn check_nonfinite_layout() {
+    let arena = ArenaMgr.create(TEST_ARENA_BUDGET)
+    defer arena.destroy()
+    let parsed = parse_math("abcdefgh", arena)
+    let layout = layout_math(parsed, 1e308, arena)
+    assert_eq(layout.op_count(), 0)
+    assert_eq(layout.box.w, 0.0)
+    assert_eq(layout.box.ascent, 0.0)
+    assert_eq(layout.box.descent, 0.0)
+    assert_eq(layout.box.baseline, 0.0)
 }
 
 fn assert_point(layout: MathLayout, x: f64, y: f64) {
