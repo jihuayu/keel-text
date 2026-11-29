@@ -4,7 +4,7 @@ package x.text.math
 
 import std.bytes.{Bytes}
 import std.collections.{Vec}
-import std.text.{byte_at, byte_len, byte_slice, contains}
+import std.text.{byte_at, byte_len, byte_slice, contains, is_valid_utf8}
 
 enum MathRegion {
     Root,
@@ -201,6 +201,10 @@ impl MathParser {
         let start = token.span.start
         if depth >= 48 {
             self.report(MathDiagnosticKind.NestingLimit, token.span, "math nesting limit reached")
+            return math_leaf(MathNodeKind.Hole, token.span, "")
+        }
+        if !is_valid_utf8(token.spelling) {
+            self.report(MathDiagnosticKind.InvalidToken, token.span, "invalid UTF-8 token")
             return math_leaf(MathNodeKind.Hole, token.span, "")
         }
         if token.kind == MathTokenKind.LeftBrace {

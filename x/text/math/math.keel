@@ -35,6 +35,7 @@ pub enum MathDiagnosticKind {
     MismatchedEnvironment,
     DuplicateScript,
     NestingLimit,
+    InvalidToken,
 }
 
 pub struct MathDiagnostic {

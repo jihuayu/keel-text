@@ -5,7 +5,7 @@ package tests.math
 import std.math.{abs_f64}
 import std.mem.{ArenaMgr}
 import std.testing.{TestDomain}
-import std.text.{byte_len, byte_slice}
+import std.text.{byte_len, byte_slice, is_valid_utf8}
 import x.text.math.{
     MathDiagnosticKind, MathDialect, MathDrawOp, MathGlyphMetrics, MathGlyphRun,
     MathLayout, MathMetrics, MathMode, MathNode, MathNodeKind, MathParse,
@@ -28,6 +28,7 @@ test "Matrix cells share row baselines and align in measured columns" { check_ma
 test "Tall delimiters assemble curved pieces and extenders around the axis" { check_delimiters() }
 test "Font metrics control rule placement, run width and script correction" { check_font_metrics() }
 test "Scoped parse and layout reclaim arena storage across cycles" { check_allocation_scope() }
+test "Malformed UTF-8 is diagnosed and never reaches glyph measurement" { check_malformed_utf8() }
 
 fn main() {
     check_tex()
@@ -43,6 +44,7 @@ fn main() {
     check_delimiters()
     check_font_metrics()
     check_allocation_scope()
+    check_malformed_utf8()
 }
 
 fn child(parent: MathNode, index: i64, kind: MathNodeKind) -> MathNode {
@@ -518,6 +520,31 @@ fn check_allocation_scope() {
         assert_msg(domain.audit(), "math cycle leaked allocations")
         cycle += 1
     }
+}
+
+fn checked_measure(text: String) -> MathGlyphMetrics {
+    assert_msg(is_valid_utf8(text), "glyph measurement received malformed UTF-8")
+    return MathGlyphMetrics { advance: 0.5, ascent: 0.7, descent: 0.2, italic_correction: 0.0 }
+}
+
+fn check_malformed_utf8() {
+    let arena = ArenaMgr.create(TEST_ARENA_BUDGET)
+    defer arena.destroy()
+    let source = "$a" ++ byte_slice("α", 0, 1) ++ "b$"
+    let parsed = parse_math(source, arena)
+    assert_msg(has_diagnostic(parsed, MathDiagnosticKind.InvalidToken, 2, 3),
+        "malformed token keeps its original byte span")
+    assert_eq(parsed.root.child_count(), 3)
+    assert_eq(child(parsed.root, 0, MathNodeKind.Glyph).text(), "a")
+    let hole = child(parsed.root, 1, MathNodeKind.Hole)
+    assert_eq(hole.span().start, 2)
+    assert_eq(hole.span().end, 3)
+    assert_eq(child(parsed.root, 2, MathNodeKind.Glyph).text(), "b")
+
+    let layout = layout_math_with_font(parsed.root, parsed.mode, 10.0, MathMetrics.defaults(),
+        checked_measure, arena)
+    assert_eq(layout.op_count(), 2)
+    assert_box_bounds(layout)
 }
 
 fn assert_point(layout: MathLayout, x: f64, y: f64) {
