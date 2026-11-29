@@ -160,7 +160,8 @@ fn fixture_block(id: u64, kind: BlockKind, text: String) -> Block {
 }
 
 fn markdown_descendants() {
-    let code = fixture_block(3, BlockKind.CodeFence("keel"), "leaf")
+    let fence_child = fixture_block(10, BlockKind.Paragraph, "Fence descendant")
+    let code = fixture_block(3, BlockKind.CodeFence("keel"), "leaf").with_children([fence_child])
     let child = fixture_block(2, BlockKind.Paragraph, "- Child").with_children([code])
     let heading_child = fixture_block(5, BlockKind.Paragraph, "Heading child")
     let quoted_child = fixture_block(8, BlockKind.Paragraph, "Quoted descendant")
@@ -172,7 +173,8 @@ fn markdown_descendants() {
     let document = Document.create([parent, sibling]) orelse { return assert_msg(false, "invalid descendant fixture") }
 
     let markdown = export_markdown(document)
-    assert_eq(markdown, "Parent\n\n\\- Child\n\n```keel\nleaf\n```\n\n## Section\n\nHeading child\n\n" ++
+    assert_eq(markdown, "Parent\n\n\\- Child\n\n```keel\nleaf\n```\n\nFence descendant\n\n" ++
+        "## Section\n\nHeading child\n\n" ++
         "> #### Quoted heading\n>\n> Quoted descendant\n\nSibling\n")
     assert_eq(export_markdown(import_markdown(markdown)), markdown)
 }

@@ -516,7 +516,9 @@ fn render_markdown_block(block: Block) -> String {
             let marker = repeat(if tilde { "~" } else { "`" }, if run < 3 { 3 } else { run + 1 })
             let info = markdown_escape(repair_utf8(trim_horizontal(language)), true)
             let gap = if at_byte(info, 0) == byte { " " } else { "" }
-            marker ++ gap ++ info ++ "\n" ++ if text == "" { marker } else { text ++ "\n" ++ marker }
+            let fenced = marker ++ gap ++ info ++ "\n" ++
+                if text == "" { marker } else { text ++ "\n" ++ marker }
+            render_markdown_body_and_children(block, fenced)
         },
         BlockKind.MathBlock => {
             let text = inline.text()
