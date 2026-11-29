@@ -188,6 +188,15 @@ test "CJK Latin spacing waits for a pending inline code span to close" {
     assert_eq(closed.ghosts.count(), 2)
 }
 
+test "CJK Latin spacing still applies outside a pending code opener" {
+    let id = NodeId.create(1)
+    let doc = some(Document.create([paragraph(1, "中A`")]))
+    let result = success(preview(doc, Transaction.create([
+        TxStep.TypeText(id, bytes(5, 5), "!", RulePolicy.standard()),
+    ], UndoSource.Human, 0)))
+    assert_eq(some(result.document.block(id)).inline().text(), "中 A`!")
+}
+
 test "backspace rejects a caret inside a grapheme" {
     let id = NodeId.create(1)
     let doc = some(Document.create([paragraph(1, "éx")]))

@@ -260,13 +260,20 @@ fn boundary_includes(boundaries: Vec[i64], offset: i64) -> bool {
 }
 
 // An unmatched backtick can still become an inline-code opener. Hold script
-// spacing until the delimiter resolves or the candidate is abandoned.
-fn pending_code_span(text: String) -> bool {
+// spacing inside that candidate until the delimiter resolves or the candidate
+// is abandoned.
+fn pending_code_span(text: String, offset: i64) -> bool {
+    let mut start = offset
+    while start > 0 {
+        let byte = byte_at(text, start - 1)
+        if byte == 10 || byte == 13 { break }
+        start -= 1
+    }
     let mut count = 0
-    let mut offset = 0
-    while offset < text.len {
-        if byte_at(text, offset) == 96 && !backslash_escaped(text, offset) { count += 1 }
-        offset += 1
+    let mut index = start
+    while index < offset {
+        if byte_at(text, index) == 96 && !backslash_escaped(text, index) { count += 1 }
+        index += 1
     }
     return count % 2 == 1
 }
@@ -278,12 +285,13 @@ fn backslash_escaped(text: String, at: i64) -> bool {
 }
 
 fn apply_spacing(draft: TypingDraft) -> Result[TypingDraft, EngineErr] {
-    if pending_code_span(draft.block.inline().text()) { return Ok(draft) }
-    let edits = cjk_latin_spacing(draft.block.inline().text())
+    let text = draft.block.inline().text()
+    let edits = cjk_latin_spacing(text)
     defer edits.destroy()
     let mut next = draft
     for edit in edits {
         let offset = edit.range.start
+        if pending_code_span(text, offset) { continue }
         let inline = next.block.inline()
         let marks = marks_at_byte(inline, offset - 1)
         if spacing_excluded(marks) || spacing_excluded(marks_at_byte(inline, offset)) { continue }
