@@ -1,0 +1,198 @@
+//! Standalone conformance tests for the editing policies.
+
+package tests.rules
+
+import std.text.{byte_len}
+
+import x.text.rules.{
+    GhostMode,
+    RuleAction,
+    RuleKind,
+    TextRange,
+    markdown_input,
+    markdown_task_input,
+}
+
+fn require[T](value: Option[T], message: String) -> T {
+    return value orelse {
+        assert_msg(false, message)
+        return require(value, message)
+    }
+}
+
+fn markdown(source: String) -> RuleAction {
+    return require(markdown_input(source, byte_len(source)), "expected Markdown action")
+}
+
+fn assert_block(source: String) -> RuleAction {
+    let action = markdown(source)
+    assert_eq(action.edit.apply(source) orelse "failed", "")
+    assert_eq(action.edit.inverse().apply("") orelse "failed", source)
+    assert_eq(action.caret, 0)
+    assert_eq(action.ghosts.len(), 1)
+    let ghost = require(action.ghosts.get(0), "expected prefix ghost")
+    assert_eq(ghost.offset, 0)
+    assert_eq(ghost.marker, source)
+    return action
+}
+
+test "Markdown headings carry levels one through six" {
+    let mut prefix = ""
+    let mut level = 1
+    while level <= 6 {
+        prefix = prefix ++ "#"
+        let action = assert_block(prefix ++ " ")
+        match action.kind {
+            RuleKind.Heading(value) => assert_eq(value, level),
+            _ => assert_msg(false, "expected heading"),
+        }
+        level += 1
+    }
+    assert_msg(markdown_input("####### ", 8) == None, "seven hashes")
+    let action = require(markdown_input("first\n  ## title", 11), "expected heading prefix")
+    assert_eq(action.edit.apply("first\n  ## title") orelse "", "first\n  title")
+    assert_eq(action.caret, 8)
+}
+
+test "Markdown bullet ordered task and quote prefixes" {
+    match assert_block("- ").kind {
+        RuleKind.BulletList => {},
+        _ => assert_msg(false, "expected dash bullet"),
+    }
+    match assert_block("* ").kind {
+        RuleKind.BulletList => {},
+        _ => assert_msg(false, "expected star bullet"),
+    }
+    match assert_block("1. ").kind {
+        RuleKind.OrderedList(number) => assert_eq(number, "1"),
+        _ => assert_msg(false, "expected ordered list"),
+    }
+    match assert_block("042. ").kind {
+        RuleKind.OrderedList(number) => assert_eq(number, "042"),
+        _ => assert_msg(false, "expected ordered list"),
+    }
+    match assert_block("- [ ] ").kind {
+        RuleKind.TaskList(checked) => assert_msg(!checked, "unchecked"),
+        _ => assert_msg(false, "expected task"),
+    }
+    match assert_block("- [x] ").kind {
+        RuleKind.TaskList(checked) => assert_msg(checked, "checked"),
+        _ => assert_msg(false, "expected task"),
+    }
+    match assert_block("> ").kind {
+        RuleKind.Blockquote => {},
+        _ => assert_msg(false, "expected blockquote"),
+    }
+    let task = require(
+        markdown_task_input("[x] milk", 4),
+        "expected checkbox after list conversion",
+    )
+    assert_eq(task.edit.apply("[x] milk") orelse "", "milk")
+    match task.kind {
+        RuleKind.TaskList(checked) => assert_msg(checked, "checked"),
+        _ => assert_msg(false, "expected task"),
+    }
+}
+
+test "Markdown thematic break fence and display math" {
+    match assert_block("---").kind {
+        RuleKind.ThematicBreak => {},
+        _ => assert_msg(false, "expected thematic break"),
+    }
+    match assert_block("$$").kind {
+        RuleKind.DisplayMath => {},
+        _ => assert_msg(false, "expected display math"),
+    }
+    match assert_block("```keel ").kind {
+        RuleKind.FencedCode(lang) => assert_eq(lang, "keel"),
+        _ => assert_msg(false, "expected fence"),
+    }
+    match assert_block("```lang\r\n").kind {
+        RuleKind.FencedCode(lang) => assert_eq(lang, "lang"),
+        _ => assert_msg(false, "expected committed fence"),
+    }
+    match assert_block("```\n").kind {
+        RuleKind.FencedCode(lang) => assert_eq(lang, ""),
+        _ => assert_msg(false, "expected plain fence"),
+    }
+    assert_msg(markdown_input("```k", 4) == None, "language still being typed")
+    assert_msg(markdown_input("---text", 3) == None, "thematic break needs its own line")
+}
+
+fn assert_inline(source: String, body: String, left: String, right: String) -> RuleAction {
+    let action = markdown(source)
+    assert_eq(action.edit.apply(source) orelse "", "hi " ++ body)
+    assert_eq(action.edit.inverse().apply("hi " ++ body) orelse "", source)
+    assert_eq(action.ghosts.len(), 2)
+    let opening = require(action.ghosts.get(0), "expected opening ghost")
+    let closing = require(action.ghosts.get(1), "expected closing ghost")
+    assert_eq(opening.offset, 3)
+    assert_eq(closing.offset, 3 + byte_len(body))
+    assert_eq(action.caret, closing.offset)
+    assert_eq(opening.marker, left)
+    assert_eq(closing.marker, right)
+    return action
+}
+
+test "Markdown inline triggers preserve payload and both delimiters" {
+    match assert_inline("hi **文字**", "文字", "**", "**").kind {
+        RuleKind.Bold => {},
+        _ => assert_msg(false, "expected bold"),
+    }
+    match assert_inline("hi *italic*", "italic", "*", "*").kind {
+        RuleKind.Italic => {},
+        _ => assert_msg(false, "expected italic"),
+    }
+    match assert_inline("hi `code`", "code", "`", "`").kind {
+        RuleKind.InlineCode => {},
+        _ => assert_msg(false, "expected inline code"),
+    }
+    match assert_inline("hi ~~strike~~", "strike", "~~", "~~").kind {
+        RuleKind.Strikethrough => {},
+        _ => assert_msg(false, "expected strikethrough"),
+    }
+    match assert_inline("hi $x+y$", "x+y", "$", "$").kind {
+        RuleKind.InlineMath => {},
+        _ => assert_msg(false, "expected inline math"),
+    }
+    match assert_inline("hi [text](url)", "text", "[", "](url)").kind {
+        RuleKind.Link(url) => assert_eq(url, "url"),
+        _ => assert_msg(false, "expected link"),
+    }
+    match assert_inline("hi [a [b]](/f(x))", "a [b]", "[", "](/f(x))").kind {
+        RuleKind.Link(url) => assert_eq(url, "/f(x)"),
+        _ => assert_msg(false, "expected nested link delimiters"),
+    }
+}
+
+test "Notation visibility follows caret and deletion ranges and can be forced" {
+    let action = markdown("**word**")
+    let open = require(action.ghosts.get(0), "expected opening ghost")
+    let close = require(action.ghosts.get(1), "expected closing ghost")
+    let middle = TextRange { start: 2, end: 2 }
+    let start = TextRange { start: 0, end: 0 }
+    let backspace = TextRange { start: 3, end: 4 }
+    assert_msg(open.visible(GhostMode.NearSelection, start), "caret at opener")
+    assert_msg(!open.visible(GhostMode.NearSelection, middle), "caret left opener")
+    assert_msg(close.visible(GhostMode.NearSelection, backspace), "backspace touches closer")
+    assert_msg(!close.visible(GhostMode.Hidden, backspace), "force hidden")
+    assert_msg(close.visible(GhostMode.Visible, middle), "force visible")
+    assert_msg(action.edit.inverse().apply("changed") == None, "stale edit")
+}
+
+test "Markdown ignores escaped incomplete and multiline delimiters" {
+    assert_msg(markdown_input("\\*word*", 7) == None, "escaped opener")
+    assert_msg(markdown_input("*word\\*", 7) == None, "escaped closer")
+    assert_msg(markdown_input("**bold*", 7) == None, "incomplete bold")
+    assert_msg(markdown_input("*one\ntwo*", 9) == None, "crosses a line")
+    assert_msg(markdown_input("![alt](url)", 11) == None, "image")
+    assert_msg(markdown_input("中*", 1) == None, "inside UTF-8 scalar")
+    assert_msg(markdown_input("a*word*b", -1) == None, "negative caret")
+    let action = require(markdown_input("a *word* end", 8), "expected inline action")
+    assert_eq(action.edit.apply("a *word* end") orelse "", "a word end")
+}
+
+fn main() -> void {
+    let action = markdown("**keel**")
+    assert_eq(action.edit.apply("**keel**") orelse "", "keel")
+}
