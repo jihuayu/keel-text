@@ -32,6 +32,7 @@ test "Malformed UTF-8 is diagnosed and never reaches glyph measurement" { check_
 test "Malformed UTF-8 in TeX environment names reports invalid tokens" { check_malformed_environment_names() }
 test "Unclosed inner TeX matrix leaves the parent closing token" { check_nested_unclosed_matrix() }
 test "Finite em overflow returns the empty layout" { check_nonfinite_layout() }
+test "Overflow in the combined box height returns the empty layout" { check_box_height_overflow() }
 
 fn main() {
     check_tex()
@@ -51,6 +52,7 @@ fn main() {
     check_malformed_environment_names()
     check_nested_unclosed_matrix()
     check_nonfinite_layout()
+    check_box_height_overflow()
 }
 
 fn child(parent: MathNode, index: i64, kind: MathNodeKind) -> MathNode {
@@ -613,6 +615,25 @@ fn check_nonfinite_layout() {
     assert_eq(layout.box.ascent, 0.0)
     assert_eq(layout.box.descent, 0.0)
     assert_eq(layout.box.baseline, 0.0)
+}
+
+fn tall_measure(_text: String) -> MathGlyphMetrics {
+    return MathGlyphMetrics { advance: 0.5, ascent: 1.0, descent: 1.0, italic_correction: 0.0 }
+}
+
+fn check_box_height_overflow() {
+    let arena = ArenaMgr.create(TEST_ARENA_BUDGET)
+    defer arena.destroy()
+    let parsed = parse_math("x", arena)
+    let metrics = MathMetrics.defaults()
+    let finite = layout_math_with_font(parsed.root, parsed.mode, 8e307, metrics, tall_measure, arena)
+    assert_eq(finite.op_count(), 1)
+    assert_eq(finite.box.height(), 1.6e308)
+
+    let overflow = layout_math_with_font(parsed.root, parsed.mode, 1e308, metrics, tall_measure, arena)
+    assert_msg(overflow.op_count() == 0, "overflow in ascent plus descent clears the draw list")
+    assert_eq(overflow.box.w, 0.0)
+    assert_eq(overflow.box.height(), 0.0)
 }
 
 fn assert_point(layout: MathLayout, x: f64, y: f64) {
