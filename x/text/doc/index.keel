@@ -2,7 +2,11 @@
 
 package x.text.doc
 
-import std.collections.{Vec}
+import std.collections.{HashMap, Vec}
+import std.mem.{ArenaMgr}
+
+// Validation scratch grows on demand and is freed before the index is written.
+const INDEX_SCRATCH_BUDGET: i64 = 9223372036854775807
 
 struct IndexedBlock {
     block: Block,
@@ -120,14 +124,38 @@ impl BlockIndex {
         }
     }
 
-    fn add_subtree(self, root: Block, parent: NodeId) -> Option[BlockIndex] {
-        if let Some(_) = self.get(root.id()) { return None }
+    fn can_add_subtree(self, root: Block) -> bool {
+        if let Some(_) = self.get(root.id()) { return false }
+        if root.child_count() == 0 { return true }
+        let scratch = ArenaMgr.create(INDEX_SCRATCH_BUDGET)
+        defer scratch.destroy()
+        return with (mem: scratch) {
+            self.validate_subtree(root, HashMap[u64, bool].create())
+        }
+    }
+
+    // Scratch entries are false for removed IDs and true for incoming IDs.
+    fn validate_subtree(self, root: Block, ids: HashMap[u64, bool]) -> bool {
+        let id = root.id()
+        if let Some(already_added) = ids.insert(id.raw, true) {
+            if already_added { return false }
+        } else if let Some(_) = self.get(id) {
+            return false
+        }
+        for child in root.children.blocks {
+            if !self.validate_subtree(child, ids) { return false }
+        }
+        return true
+    }
+
+    // Call only after validating the entire batch of incoming IDs.
+    fn add_subtree(self, root: Block, parent: NodeId) -> BlockIndex {
         let entry = IndexedBlock { block: root, parent: parent }
         let mut index = self.put(entry, 1)
         for child in root.children.blocks {
-            index = index.add_subtree(child, root.id()) orelse { return None }
+            index = index.add_subtree(child, root.id())
         }
-        return Some(index)
+        return index
     }
 
     fn remove_subtree(self, root: Block) -> BlockIndex {

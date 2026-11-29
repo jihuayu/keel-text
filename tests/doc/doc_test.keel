@@ -355,6 +355,41 @@ fn check_atomic_tree_edits() {
     if let Some(_) = only_keep.block(leaf.id()) { assert_msg(false, "subtree IDs leave the index") }
 }
 
+test "duplicate IDs leave the document arena unchanged" { check_rejected_root_inserts() }
+
+fn check_rejected_root_inserts() {
+    let arena = ArenaMgr.create(64 * 1024)
+    defer arena.destroy()
+    with (mem: arena) {
+        let existing = text_block(1, BlockKind.Paragraph, "existing")
+        let fresh = text_block(2, BlockKind.Paragraph, "fresh")
+        let branch = text_block(3, BlockKind.Quote, "").with_children([fresh])
+        let root = text_block(4, BlockKind.Quote, "")
+        let external_duplicate = root.with_children([branch, existing])
+        let internal_duplicate = root.with_children([branch, fresh])
+        let replacement = existing.with_children([branch, fresh])
+        let document = Document.create([existing]) orelse { assert_msg(false, "create document") return }
+        let duplicate_roots = [existing, external_duplicate]
+        let duplicate_root_slice = duplicate_roots[..]
+        let hash = document.hash()
+        let used = arena.used()
+
+        assert_msg(document.insert_root(1, external_duplicate) == None, "reject an existing descendant ID")
+        assert_msg(arena.used() == used, "external duplicates preserve arena usage")
+        assert_msg(document.insert_root(1, internal_duplicate) == None, "reject a repeated incoming descendant ID")
+        assert_msg(arena.used() == used, "internal duplicates preserve arena usage")
+        assert_msg(Document.create(duplicate_root_slice) == None, "reject duplicate IDs across roots")
+        assert_msg(arena.used() == used, "rejected construction preserves arena usage")
+        assert_msg(document.replace_block(replacement) == None, "reject duplicate IDs across added branches")
+        assert_msg(arena.used() == used, "rejected replacement preserves arena usage")
+        assert_eq(document.root_count(), 1)
+        assert_eq(document.hash(), hash)
+
+        let inserted = document.insert_root(1, branch) orelse { assert_msg(false, "insert valid subtree") return }
+        assert_eq((inserted.parent_id(fresh.id()) orelse NodeId.nil()).raw, branch.id().raw)
+    }
+}
+
 test "the block index preserves high-bit IDs and canonical hashes on removal" { check_high_bit_ids() }
 
 fn check_high_bit_ids() {
@@ -614,6 +649,7 @@ fn main() {
     check_block_kinds()
     check_document_persistence()
     check_atomic_tree_edits()
+    check_rejected_root_inserts()
     check_high_bit_ids()
     check_text_selection_order()
     check_text_selection_offsets()

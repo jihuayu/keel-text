@@ -3,6 +3,7 @@
 package x.text.doc
 
 import std.collections.{HashMap, Vec}
+import std.mem.{ArenaMgr}
 
 // All snapshots and blocks referenced by them must outlive their use. When
 // using an arena, keep it alive for the complete lifetime of shared snapshots.
@@ -19,13 +20,12 @@ impl Document {
 
     // Each block ID must be unique across the entire document.
     pub fn create(roots: []Block) -> Option[Document] {
+        let empty_index = BlockIndex.empty()
+        if !validate_roots(empty_index, roots) { return None }
         let ids = Vec[NodeId].with_capacity(roots.len)
-        let mut index = BlockIndex.empty()
+        let mut index = empty_index
         for root in roots {
-            index = index.add_subtree(root, NodeId.nil()) orelse {
-                ids.destroy()
-                return None
-            }
+            index = index.add_subtree(root, NodeId.nil())
             ids.push(root.id())
         }
         return Some(Document.with_root_order(ids, index))
@@ -78,17 +78,17 @@ impl Document {
 
         let mut index = self.index
         if old.block.children.blocks != replacement.children.blocks {
-            let removed = Vec[Block].create()
-            let added = Vec[IndexedBlock].create()
-            let updated = Vec[IndexedBlock].create()
+            let removed = Vec[Block].try_owned_with_capacity(0) orelse { return None }
             defer removed.destroy()
+            let added = Vec[IndexedBlock].try_owned_with_capacity(0) orelse { return None }
             defer added.destroy()
+            let updated = Vec[IndexedBlock].try_owned_with_capacity(0) orelse { return None }
             defer updated.destroy()
-            collect_child_edits(old.block, replacement, removed, added, updated)
+            if !validate_child_edits(self.index, old.block, replacement, removed, added, updated) { return None }
             for block in removed { index = index.remove_subtree(block) }
             for entry in updated { index = index.put(entry, 1) }
             for entry in added {
-                index = index.add_subtree(entry.block, entry.parent) orelse { return None }
+                index = index.add_subtree(entry.block, entry.parent)
             }
         }
         index = index.put(IndexedBlock { block: replacement, parent: old.parent }, 1)
@@ -105,7 +105,8 @@ impl Document {
 
     pub fn insert_root(self, position: i64, block: Block) -> Option[Document] {
         if position < 0 || position > self.root_count() { return None }
-        let index = self.index.add_subtree(block, NodeId.nil()) orelse { return None }
+        if !self.index.can_add_subtree(block) { return None }
+        let index = self.index.add_subtree(block, NodeId.nil())
         let roots = Vec[NodeId].with_capacity(self.root_count() + 1)
         let mut cursor = 0
         while cursor < position {
@@ -143,6 +144,41 @@ impl Document {
         roots.set(to, moved)
         return Some(Document.with_root_order(roots, self.index))
     }
+}
+
+fn validate_roots(index: BlockIndex, roots: []Block) -> bool {
+    if roots.len == 0 { return true }
+    if roots.len == 1 { return index.can_add_subtree(roots[0]) }
+    let scratch = ArenaMgr.create(INDEX_SCRATCH_BUDGET)
+    defer scratch.destroy()
+    with (mem: scratch) {
+        let ids = HashMap[u64, bool].with_capacity(roots.len)
+        for root in roots {
+            if !index.validate_subtree(root, ids) { return false }
+        }
+    }
+    return true
+}
+
+fn validate_child_edits(index: BlockIndex, before: Block, after: Block, removed: Vec[Block],
+    added: Vec[IndexedBlock], updated: Vec[IndexedBlock]) -> bool {
+    let scratch = ArenaMgr.create(INDEX_SCRATCH_BUDGET)
+    defer scratch.destroy()
+    with (mem: scratch) {
+        collect_child_edits(before, after, removed, added, updated)
+        if added.is_empty() { return true }
+        let ids = HashMap[u64, bool].create()
+        for block in removed { record_removed_ids(block, ids) }
+        for entry in added {
+            if !index.validate_subtree(entry.block, ids) { return false }
+        }
+    }
+    return true
+}
+
+fn record_removed_ids(root: Block, ids: HashMap[u64, bool]) -> void {
+    ids.insert(root.id().raw, false)
+    for child in root.children.blocks { record_removed_ids(child, ids) }
 }
 
 // Match children by stable ID. Gather removals first so the update can move
