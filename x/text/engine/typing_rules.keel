@@ -6,7 +6,7 @@ import model
 import inline_edit
 
 import std.collections.{Vec}
-import std.text.{byte_at, byte_slice}
+import std.text.{byte_at, byte_slice, parse_i64}
 import x.text.doc.{Block, BlockKind, InlineContent, Mark, MarkSet, NodeId, Selection, TextPosition, MARK_INLINE_TAG}
 import x.text.rules.{
     RuleAction, RuleKind, TextEdit, TextRange, auto_pair_backspace, auto_pair_input,
@@ -133,7 +133,7 @@ fn dispatch_markdown(draft: TypingDraft) -> Result[TypingDraft, EngineErr] {
         return rewrite_markdown_mark(draft, action, mark)
     }
     let target = markdown_kind(action.kind) orelse { return Ok(draft) }
-    if kind != BlockKind.Paragraph && !(kind == BlockKind.BulletList && target == BlockKind.TaskList) {
+    if kind != BlockKind.Paragraph && !(kind == BlockKind.BulletList && is_task_kind(target)) {
         return Ok(draft)
     }
     let prefix = byte_slice(text, 0, action.edit.range.start)
@@ -150,13 +150,25 @@ fn markdown_kind(kind: RuleKind) -> Option[BlockKind] {
     return match kind {
         RuleKind.Heading(level) => Some(BlockKind.Heading(level)),
         RuleKind.BulletList => Some(BlockKind.BulletList),
-        RuleKind.OrderedList(_) => Some(BlockKind.OrderedList),
-        RuleKind.TaskList(_) => Some(BlockKind.TaskList),
+        RuleKind.OrderedList(start) => Some(BlockKind.OrderedList(ordered_start(start))),
+        RuleKind.TaskList(checked) => Some(BlockKind.TaskList(checked)),
         RuleKind.Blockquote => Some(BlockKind.Quote),
         RuleKind.ThematicBreak => Some(BlockKind.ThematicBreak),
         RuleKind.FencedCode(language) => Some(BlockKind.CodeFence(language)),
         RuleKind.DisplayMath => Some(BlockKind.MathBlock),
         _ => None,
+    }
+}
+
+fn ordered_start(raw: String) -> i64 {
+    let value = parse_i64(raw) orelse { return 1 }
+    return if value > 0 { value } else { 1 }
+}
+
+fn is_task_kind(kind: BlockKind) -> bool {
+    return match kind {
+        BlockKind.TaskList(_) => true,
+        _ => false,
     }
 }
 
