@@ -2,91 +2,22 @@
 
 package x.text.engine
 
+import model
+import structure
+import table
+
 import std.collections.{Vec}
 import x.text.doc.{
-    Block, BlockDelta, Document, InlineContent, InlineSpan, Mark, NodeId,
-    Selection, TextPosition, compute_block_delta,
+    Block, Document, InlineContent, InlineSpan, Mark, NodeId,
+    Selection, compute_block_delta,
 }
 import x.text.rules.{TextRange}
 
-pub enum UndoSource {
-    Human,
-    Agent(String),
-    System,
-}
-
-pub enum EngineErr {
-    MissingBlock(NodeId),
-    InvalidRange(NodeId, TextRange),
-    InvalidSelection,
-    InvalidStructure(NodeId),
-}
-
-pub enum TxStep {
-    // Replace covers insertion (an empty range) and deletion (empty content).
-    // Coordinates are half-open UTF-8 byte ranges within one block.
-    ReplaceText(NodeId, TextRange, InlineContent),
-    ToggleMark(NodeId, TextRange, Mark),
-    SetMark(NodeId, TextRange, Mark),
-    ClearMark(NodeId, TextRange, Mark),
-    SetSelection(Option[Selection]),
-    RestoreBlock(BlockRestore),
-}
-
-pub type Step = TxStep
-
-// Inverse payloads are produced by the engine for use on the result of the
-// corresponding edit. The original selection retains its direction.
-pub struct BlockRestore {
-    block: Block,
-    selection: Option[Selection],
-}
-
-pub struct Transaction {
-    steps: Vec[TxStep],
-    pub source: UndoSource,
-    pub timestamp_ms: u64,
-    pub group: Option[u64],
-}
-
 impl Transaction {
-    pub fn create(steps: []TxStep, source: UndoSource, timestamp_ms: u64) -> Transaction {
-        let owned = Vec[TxStep].with_capacity(steps.len)
-        for step in steps { owned.push(step) }
-        return Transaction { steps: owned, source: source, timestamp_ms: timestamp_ms, group: None }
-    }
-
-    pub fn with_group(mut self, group: u64) -> Transaction {
-        self.group = Some(group)
-        return self
-    }
-
-    pub fn step_count(self) -> i64 { return self.steps.len() }
-    pub fn step(self, index: i64) -> Option[TxStep] { return self.steps.get(index) }
-
     pub fn invert(self, document: Document, selection: Option[Selection]) -> Result[Transaction, EngineErr] {
         let result = try preview_with_selection(document, selection, self)
         return Ok(result.inverse)
     }
-}
-
-pub struct Preview {
-    pub document: Document,
-    pub selection: Option[Selection],
-    pub inverse: Transaction,
-    pub delta: BlockDelta,
-}
-
-pub type PreviewResult = Result[Preview, EngineErr]
-
-struct EditFrame {
-    document: Document,
-    selection: Option[Selection],
-}
-
-struct StepOutcome {
-    frame: EditFrame,
-    inverse: TxStep,
 }
 
 pub fn preview(document: Document, tx: Transaction) -> PreviewResult {
@@ -136,6 +67,13 @@ impl TxStep {
                     inverse: TxStep.SetSelection(frame.selection),
                 })
             },
+            TxStep.SplitBlock(id, offset, new_id) => split_block(frame, id, offset, new_id),
+            TxStep.JoinBlocks(left, right) => join_blocks(frame, left, right),
+            TxStep.IndentBlock(id) => indent_block(frame, id),
+            TxStep.OutdentBlock(id) => outdent_block(frame, id),
+            TxStep.SetBlockKind(id, kind) => set_block_kind(frame, id, kind),
+            TxStep.EditTable(id, edit) => edit_table(frame, id, edit),
+            TxStep.RestoreSiblings(restore) => splice_siblings(frame, restore),
             TxStep.RestoreBlock(restore) => {
                 let block = try get_block(frame.document, restore.block.id())
                 replace_block(frame, block, restore.block, restore.selection)
@@ -144,51 +82,12 @@ impl TxStep {
     }
 }
 
-fn get_block(document: Document, id: NodeId) -> Result[Block, EngineErr] {
-    let block = document.block(id) orelse { return Err(EngineErr.MissingBlock(id)) }
-    return Ok(block)
-}
-
-fn validate_selection(document: Document, selection: Option[Selection]) -> Result[void, EngineErr] {
-    if let Some(value) = selection {
-        let _ = value.normalized(document) orelse { return Err(EngineErr.InvalidSelection) }
-    }
-    return Ok(void)
-}
-
-fn replace_block(frame: EditFrame, before: Block, after: Block, selection: Option[Selection])
-    -> Result[StepOutcome, EngineErr] {
-    let document = frame.document.replace_block(after) orelse {
-        return Err(EngineErr.InvalidStructure(after.id()))
-    }
-    try validate_selection(document, selection)
-    return Ok(StepOutcome {
-        frame: EditFrame { document: document, selection: selection },
-        inverse: TxStep.RestoreBlock(BlockRestore { block: before, selection: frame.selection }),
-    })
-}
-
 fn split_range(block: Block, range: TextRange) -> Result[(InlineContent, InlineContent, InlineContent), EngineErr] {
     let invalid = EngineErr.InvalidRange(block.id(), range)
     if range.start > range.end { return Err(invalid) }
     let (prefix, right) = block.inline().split_at_byte(range.end) orelse { return Err(invalid) }
     let (left, middle) = prefix.split_at_byte(range.start) orelse { return Err(invalid) }
     return Ok((left, middle, right))
-}
-
-fn map_replaced_position(position: TextPosition, id: NodeId, range: TextRange, length: i64) -> TextPosition {
-    if !position.block_id.equals(id) || position.byte_offset < range.start { return position }
-    let tail = if position.byte_offset > range.end { position.byte_offset - range.end } else { 0 }
-    return TextPosition.create(id, range.start + length + tail)
-}
-
-fn map_text_replacement(selection: Option[Selection], id: NodeId, range: TextRange, length: i64)
-    -> Option[Selection] {
-    if let Some(Selection.Text(anchor, focus)) = selection {
-        return Some(Selection.Text(map_replaced_position(anchor, id, range, length),
-            map_replaced_position(focus, id, range, length)))
-    }
-    return selection
 }
 
 enum MarkEdit {
