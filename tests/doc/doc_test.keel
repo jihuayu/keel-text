@@ -1,0 +1,69 @@
+//! Conformance tests for the immutable document model.
+
+package tests.doc
+
+import x.text.doc.{
+    Mark, MarkInterner, MarkSet, NodeId, NodeIdAllocator, stable_hash_string,
+}
+
+test "node ids are zero-reserved and monotonic" {
+    assert_msg(NodeId.nil().is_nil(), "nil id")
+    assert_msg(!NodeId.create(1).is_nil(), "one is not nil")
+
+    let mut allocator = NodeIdAllocator.create()
+    let first = allocator.allocate()
+    let second = allocator.allocate()
+    let third = allocator.allocate()
+    assert_eq(first.raw, 1)
+    assert_eq(second.raw, 2)
+    assert_eq(third.raw, 3)
+    assert_eq(allocator.peek().raw, 4)
+    assert_msg(first.hash() != second.hash(), "hashes differ")
+}
+
+test "mark sets are canonical regardless of mark order" {
+    let left_marks = [
+        Mark.Link("https://example.test/b"),
+        Mark.Bold,
+        Mark.InlineTag("zeta"),
+        Mark.Link("https://example.test/a"),
+        Mark.InlineTag("alpha"),
+        Mark.Bold,
+    ]
+    let right_marks = [
+        Mark.InlineTag("alpha"),
+        Mark.Link("https://example.test/a"),
+        Mark.Bold,
+        Mark.InlineTag("zeta"),
+        Mark.Link("https://example.test/b"),
+    ]
+
+    let left = MarkSet.from_marks(left_marks)
+    let right = MarkSet.from_marks(right_marks)
+    assert_msg(left.equals(right), "canonical markset equality")
+    assert_eq(left.hash(), right.hash())
+    assert_eq(left.links().len(), 2)
+    assert_eq(left.tags().len(), 2)
+    assert_msg(left.contains(Mark.Bold), "contains bold")
+    assert_msg(left.contains(Mark.Link("https://example.test/a")), "contains link")
+    assert_msg(!left.contains(Mark.Italic), "does not contain italic")
+    assert_eq(left.links().get(0) orelse "", "https://example.test/a")
+    assert_eq(left.tags().get(0) orelse "", "alpha")
+}
+
+test "mark interner deduplicates structurally equal sets" {
+    let mut interner = MarkInterner.create()
+    let first = interner.intern([Mark.Bold, Mark.Italic])
+    let second = interner.intern([Mark.Italic, Mark.Bold])
+    let third = interner.intern([Mark.Code])
+    assert_eq(interner.len(), 2)
+    assert_msg(first.equals(second), "interned equality")
+    assert_eq(first.hash(), second.hash())
+    assert_msg(!first.equals(third), "different sets")
+}
+
+test "stable string hashes are deterministic" {
+    assert_eq(stable_hash_string(""), stable_hash_string(""))
+    assert_eq(stable_hash_string("keel"), stable_hash_string("ke" ++ "el"))
+    assert_msg(stable_hash_string("keel") != stable_hash_string("Keel"), "case-sensitive")
+}

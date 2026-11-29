@@ -2,6 +2,411 @@
 
 package x.text.doc
 
+import std.collections.{Vec}
+import std.internal.rt.{keel_str_byte_at, keel_str_byte_len}
+
+const FNV_OFFSET: u64 = 14695981039346656037
+const FNV_PRIME: u64 = 1099511628211
+
+@pure
+fn mix_hash(hash: u64, value: u64) -> u64 {
+    return (hash ^ value).wrapping_mul(FNV_PRIME)
+}
+
+@pure
+pub fn stable_hash_string(text: String) -> u64 {
+    let len = unsafe { keel_str_byte_len(text) }
+    let mut hash = FNV_OFFSET
+    let mut index = 0
+    while index < len {
+        let byte = unsafe { keel_str_byte_at(text, index) }
+        hash = mix_hash(hash, byte as u64)
+        index += 1
+    }
+    return hash
+}
+
+@pure
+fn compare_strings(left: String, right: String) -> i64 {
+    let left_len = unsafe { keel_str_byte_len(left) }
+    let right_len = unsafe { keel_str_byte_len(right) }
+    let limit = if left_len < right_len { left_len } else { right_len }
+    let mut index = 0
+    while index < limit {
+        let left_byte = unsafe { keel_str_byte_at(left, index) }
+        let right_byte = unsafe { keel_str_byte_at(right, index) }
+        if left_byte < right_byte {
+            return -1
+        }
+        if left_byte > right_byte {
+            return 1
+        }
+        index += 1
+    }
+    if left_len < right_len {
+        return -1
+    }
+    if left_len > right_len {
+        return 1
+    }
+    return 0
+}
+
 pub struct NodeId {
     pub raw: u64,
+}
+
+impl NodeId {
+    @pure
+    pub fn create(raw: u64) -> NodeId {
+        return NodeId { raw: raw }
+    }
+
+    @pure
+    pub fn nil() -> NodeId {
+        return NodeId { raw: 0 }
+    }
+
+    @pure
+    pub fn is_nil(self) -> bool {
+        return self.raw == 0
+    }
+
+    @pure
+    pub fn next(self) -> NodeId {
+        return NodeId { raw: self.raw.wrapping_add(1) }
+    }
+
+    @pure
+    pub fn hash(self) -> u64 {
+        return mix_hash(FNV_OFFSET, self.raw)
+    }
+
+    @pure
+    pub fn equals(self, other: NodeId) -> bool {
+        return self.raw == other.raw
+    }
+}
+
+// A deterministic, explicitly owned monotonic ID source. Starting from one
+// reserves zero as the nil sentinel.
+pub struct NodeIdAllocator {
+    next_raw: u64,
+}
+
+impl NodeIdAllocator {
+    @pure
+    pub fn create() -> NodeIdAllocator {
+        return NodeIdAllocator { next_raw: 1 }
+    }
+
+    @pure
+    pub fn with_start(start: u64) -> NodeIdAllocator {
+        return NodeIdAllocator { next_raw: if start == 0 { 1 } else { start } }
+    }
+
+    @pure
+    pub fn peek(self) -> NodeId {
+        return NodeId { raw: self.next_raw }
+    }
+
+    pub fn allocate(mut self) -> NodeId {
+        let id = NodeId { raw: self.next_raw }
+        self.next_raw = self.next_raw.wrapping_add(1)
+        return id
+    }
+
+    pub fn reserve_through(mut self, id: NodeId) -> void {
+        if id.raw >= self.next_raw {
+            self.next_raw = id.raw.wrapping_add(1)
+        }
+    }
+}
+
+pub enum Mark {
+    Bold,
+    Italic,
+    Code,
+    Strike,
+    Highlight,
+    Link(String),
+    InlineMath,
+    InlineTag(String),
+}
+
+pub const MARK_BOLD: i64 = 1
+pub const MARK_ITALIC: i64 = 2
+pub const MARK_CODE: i64 = 4
+pub const MARK_STRIKE: i64 = 8
+pub const MARK_HIGHLIGHT: i64 = 16
+pub const MARK_LINK: i64 = 32
+pub const MARK_INLINE_MATH: i64 = 64
+pub const MARK_INLINE_TAG: i64 = 128
+
+fn insert_sorted_unique(mut values: Vec[String], value: String) -> void {
+    let count = values.len()
+    let mut index = 0
+    while index < count {
+        let current = values.get(index) orelse ""
+        let order = compare_strings(current, value)
+        if order == 0 {
+            return
+        }
+        if order > 0 {
+            break
+        }
+        index += 1
+    }
+    let next = Vec[String].with_capacity(count + 1)
+    let mut cursor = 0
+    while cursor < index {
+        next.push(values.get(cursor) orelse "")
+        cursor += 1
+    }
+    next.push(value)
+    while cursor < count {
+        next.push(values.get(cursor) orelse "")
+        cursor += 1
+    }
+    values.clear()
+    values.extend(next)
+}
+
+fn remove_string(mut values: Vec[String], value: String) -> void {
+    let count = values.len()
+    let next = Vec[String].with_capacity(count)
+    let mut index = 0
+    while index < count {
+        let current = values.get(index) orelse ""
+        if compare_strings(current, value) != 0 {
+            next.push(current)
+        }
+        index += 1
+    }
+    values.clear()
+    values.extend(next)
+}
+
+fn string_lists_equal(left: Vec[String], right: Vec[String]) -> bool {
+    if left.len() != right.len() {
+        return false
+    }
+    let mut index = 0
+    while index < left.len() {
+        let left_value = left.get(index) orelse ""
+        let right_value = right.get(index) orelse ""
+        if compare_strings(left_value, right_value) != 0 {
+            return false
+        }
+        index += 1
+    }
+    return true
+}
+
+// Marks are stored canonically: simple marks are a bit set, while Link and
+// InlineTag payloads are sorted and deduplicated by UTF-8 byte order.
+pub struct MarkSet {
+    bits: i64,
+    links: Vec[String],
+    tags: Vec[String],
+}
+
+impl MarkSet {
+    pub fn empty() -> MarkSet {
+        return MarkSet {
+            bits: 0,
+            links: Vec[String].create(),
+            tags: Vec[String].create(),
+        }
+    }
+
+    pub fn from_marks(marks: []Mark) -> MarkSet {
+        let mut set = MarkSet.empty()
+        for mark in marks {
+            set.add_mark(mark)
+        }
+        return set
+    }
+
+    pub fn single(mark: Mark) -> MarkSet {
+        let mut set = MarkSet.empty()
+        set.add_mark(mark)
+        return set
+    }
+
+    pub fn add_mark(mut self, mark: Mark) -> void {
+        match mark {
+            Mark.Bold => { self.bits = self.bits | MARK_BOLD },
+            Mark.Italic => { self.bits = self.bits | MARK_ITALIC },
+            Mark.Code => { self.bits = self.bits | MARK_CODE },
+            Mark.Strike => { self.bits = self.bits | MARK_STRIKE },
+            Mark.Highlight => { self.bits = self.bits | MARK_HIGHLIGHT },
+            Mark.Link(url) => {
+                self.bits = self.bits | MARK_LINK
+                insert_sorted_unique(self.links, url)
+            },
+            Mark.InlineMath => { self.bits = self.bits | MARK_INLINE_MATH },
+            Mark.InlineTag(name) => {
+                self.bits = self.bits | MARK_INLINE_TAG
+                insert_sorted_unique(self.tags, name)
+            },
+        }
+    }
+
+    pub fn with_mark(self, mark: Mark) -> MarkSet {
+        let mut next = self
+        next.add_mark(mark)
+        return next
+    }
+
+    pub fn without_mark(mut self, mark: Mark) -> MarkSet {
+        match mark {
+            Mark.Bold => { self.bits = self.bits & (MARK_BOLD ^ -1) },
+            Mark.Italic => { self.bits = self.bits & (MARK_ITALIC ^ -1) },
+            Mark.Code => { self.bits = self.bits & (MARK_CODE ^ -1) },
+            Mark.Strike => { self.bits = self.bits & (MARK_STRIKE ^ -1) },
+            Mark.Highlight => { self.bits = self.bits & (MARK_HIGHLIGHT ^ -1) },
+            Mark.Link(url) => {
+                remove_string(self.links, url)
+                if self.links.is_empty() {
+                    self.bits = self.bits & (MARK_LINK ^ -1)
+                }
+            },
+            Mark.InlineMath => { self.bits = self.bits & (MARK_INLINE_MATH ^ -1) },
+            Mark.InlineTag(name) => {
+                remove_string(self.tags, name)
+                if self.tags.is_empty() {
+                    self.bits = self.bits & (MARK_INLINE_TAG ^ -1)
+                }
+            },
+        }
+        return self
+    }
+
+    @pure
+    pub fn bits(self) -> i64 {
+        return self.bits
+    }
+
+    pub fn links(self) -> Vec[String] {
+        return self.links
+    }
+
+    pub fn tags(self) -> Vec[String] {
+        return self.tags
+    }
+
+    @pure
+    pub fn is_empty(self) -> bool {
+        return self.bits == 0
+    }
+
+    pub fn contains(self, mark: Mark) -> bool {
+        return match mark {
+            Mark.Bold => (self.bits & MARK_BOLD) != 0,
+            Mark.Italic => (self.bits & MARK_ITALIC) != 0,
+            Mark.Code => (self.bits & MARK_CODE) != 0,
+            Mark.Strike => (self.bits & MARK_STRIKE) != 0,
+            Mark.Highlight => (self.bits & MARK_HIGHLIGHT) != 0,
+            Mark.Link(url) => string_list_contains(self.links, url),
+            Mark.InlineMath => (self.bits & MARK_INLINE_MATH) != 0,
+            Mark.InlineTag(name) => string_list_contains(self.tags, name),
+        }
+    }
+
+    pub fn equals(self, other: MarkSet) -> bool {
+        if self.bits != other.bits {
+            return false
+        }
+        if !string_lists_equal(self.links, other.links) {
+            return false
+        }
+        return string_lists_equal(self.tags, other.tags)
+    }
+
+    pub fn hash(self) -> u64 {
+        let mut hash = mix_hash(FNV_OFFSET, self.bits as u64)
+        let mut link_index = 0
+        while link_index < self.links.len() {
+            let link = self.links.get(link_index) orelse ""
+            hash = mix_hash(hash, stable_hash_string(link))
+            link_index += 1
+        }
+        let mut tag_index = 0
+        while tag_index < self.tags.len() {
+            let tag = self.tags.get(tag_index) orelse ""
+            hash = mix_hash(hash, stable_hash_string(tag))
+            tag_index += 1
+        }
+        return hash
+    }
+
+    pub fn union(self, other: MarkSet) -> MarkSet {
+        let mut merged = self
+        let mut link_index = 0
+        while link_index < other.links.len() {
+            let link = other.links.get(link_index) orelse ""
+            merged.add_mark(Mark.Link(link))
+            link_index += 1
+        }
+        let mut tag_index = 0
+        while tag_index < other.tags.len() {
+            let tag = other.tags.get(tag_index) orelse ""
+            merged.add_mark(Mark.InlineTag(tag))
+            tag_index += 1
+        }
+        if (other.bits & MARK_BOLD) != 0 { merged.add_mark(Mark.Bold) }
+        if (other.bits & MARK_ITALIC) != 0 { merged.add_mark(Mark.Italic) }
+        if (other.bits & MARK_CODE) != 0 { merged.add_mark(Mark.Code) }
+        if (other.bits & MARK_STRIKE) != 0 { merged.add_mark(Mark.Strike) }
+        if (other.bits & MARK_HIGHLIGHT) != 0 { merged.add_mark(Mark.Highlight) }
+        if (other.bits & MARK_INLINE_MATH) != 0 { merged.add_mark(Mark.InlineMath) }
+        return merged
+    }
+}
+
+fn string_list_contains(values: Vec[String], value: String) -> bool {
+    let mut index = 0
+    while index < values.len() {
+        let current = values.get(index) orelse ""
+        if compare_strings(current, value) == 0 {
+            return true
+        }
+        index += 1
+    }
+    return false
+}
+
+// Deduplicates canonical marksets. The pool is explicit so allocation and
+// ownership remain deterministic; its insertion order is also deterministic.
+pub struct MarkInterner {
+    entries: Vec[MarkSet],
+}
+
+impl MarkInterner {
+    pub fn create() -> MarkInterner {
+        return MarkInterner { entries: Vec[MarkSet].create() }
+    }
+
+    pub fn len(self) -> i64 {
+        return self.entries.len()
+    }
+
+    pub fn intern(mut self, marks: []Mark) -> MarkSet {
+        let candidate = MarkSet.from_marks(marks)
+        let mut index = 0
+        while index < self.entries.len() {
+            let current = self.entries.get(index) orelse MarkSet.empty()
+            if current.equals(candidate) {
+                return current
+            }
+            index += 1
+        }
+        self.entries.push(candidate)
+        return candidate
+    }
+
+    pub fn intern_mark(mut self, mark: Mark) -> MarkSet {
+        return self.intern([mark])
+    }
 }
