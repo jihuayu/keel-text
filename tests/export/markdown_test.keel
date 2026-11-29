@@ -3,12 +3,14 @@
 package tests.export.markdown
 
 import std.text.{byte_slice, contains, repeat}
-import x.text.doc.{BlockKind, Mark}
+import x.text.doc.{Block, BlockKind, Document, InlineContent, InlineSpan, Mark, MarkSet, NodeId}
 import x.text.export.{document_with_frontmatter, export_markdown, frontmatter_text, import_markdown}
 
 test "Markdown round-trips YAML, rich text, and structured blocks" { markdown_round_trip() }
 test "Markdown recovers from invalid UTF-8 and broken delimiters" { markdown_recovery() }
 test "Markdown preserves escaped table cells and normalized rich runs" { markdown_escaping() }
+
+test "Markdown preserves linked code spans and multiline code payloads" { markdown_linked_code() }
 
 fn markdown_round_trip() {
     let source = "﻿---\r\ntitle: \"A 文\"\r\nlabels: [one, two]\r\n# keep this\r\n---\r\n\r\n" ++
@@ -74,8 +76,28 @@ fn markdown_escaping() {
     assert_msg(document.equals(import_markdown(normalized)), "escaped content round-trips")
 }
 
+fn markdown_linked_code() {
+    let linked = import_markdown("[`a]b`](https://example.test)")
+    let paragraph = linked.root(0) orelse { return assert_msg(false, "linked paragraph") }
+    let span = paragraph.inline().span(0) orelse { return assert_msg(false, "linked code span") }
+    assert_eq(span.text(), "a]b")
+    assert_msg(span.marks().contains(Mark.Code), "brackets inside code are literal")
+    assert_msg(span.marks().contains(Mark.Link("https://example.test")), "code stays inside the link")
+
+    let marks = MarkSet.from_marks([Mark.Code, Mark.Bold, Mark.Link("https://example.test")])
+    let inline = InlineSpan.create("first\n- second\r\n[&|] \\ </code>", marks) orelse {
+        return assert_msg(false, "multiline inline code fixture")
+    }
+    let block = Block.leaf(NodeId.create(1), BlockKind.Paragraph, InlineContent.create([inline]))
+    let document = Document.create([block]) orelse { return assert_msg(false, "multiline code document") }
+    let markdown = export_markdown(document)
+    assert_msg(contains(markdown, "<code>first&#10;- second&#13;&#10;"), "no physical line breaks in code span")
+    assert_msg(document.equals(import_markdown(markdown)), "linked multiline code and marks round-trip")
+}
+
 fn main() {
     markdown_round_trip()
     markdown_recovery()
     markdown_escaping()
+    markdown_linked_code()
 }

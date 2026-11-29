@@ -85,7 +85,41 @@ fn markdown_destination(text: String) -> String {
     return clean
 }
 
+// Markdown code spans fold physical line breaks. Inline HTML preserves
+// such breaks without terminating a paragraph, list item, or table row.
+fn multiline_code(text: String) -> Option[String] {
+    let parts = Vec[String].create()
+    defer parts.destroy()
+    let mut start = 0
+    let mut offset = 0
+    let mut multiline = false
+    while offset < text.len {
+        let byte = at_byte(text, offset)
+        if byte == 10 || byte == 13 { multiline = true }
+        let replacement = match byte {
+            0 => "�",
+            10 => "&#10;",
+            13 => "&#13;",
+            38 => "&amp;",
+            60 => "&lt;",
+            62 => "&gt;",
+            124 => "&#124;",
+            _ => "",
+        }
+        if replacement != "" {
+            parts.push(raw_slice(text, start, offset))
+            parts.push(replacement)
+            start = offset + 1
+        }
+        offset += 1
+    }
+    if !multiline { return None }
+    parts.push(raw_slice(text, start, text.len))
+    return Some("<code>" ++ join_text(parts, "") ++ "</code>")
+}
+
 fn markdown_code(text: String) -> String {
+    if let Some(body) = multiline_code(text) { return body }
     let fence = repeat("`", longest_run(text, 96) + 1)
     let boundary = at_byte(text, 0) == 96 || at_byte(text, text.len - 1) == 96 ||
         (at_byte(text, 0) == 32 && at_byte(text, text.len - 1) == 32 && trim_horizontal(text) != "")
@@ -146,7 +180,8 @@ fn render_markdown_inline(content: InlineContent, table: bool) -> String {
             first == 126 || first == 61 || first == 36)) ||
             (last >= 0 && first == 35 && at_byte(body, 1) != 91 && !horizontal_space_byte(last)) ||
             (tag_character(first) && unclosed_tag_at_end(previous)) ||
-            (first == 95 && tag_character(last)) || (first == 91 && last == 33) {
+            (first == 95 && tag_character(last)) || (last == 95 && tag_character(first)) ||
+            (first == 91 && last == 33) {
             parts.push("<!-- -->")
         }
         parts.push(body)
@@ -253,6 +288,10 @@ fn markdown_entity(text: String, start: i64) -> Option[(String, i64)] {
 }
 
 fn decode_markdown_text(text: String) -> String {
+    return decode_inline_text(text, true)
+}
+
+fn decode_inline_text(text: String, backslash_escapes: bool) -> String {
     let parts = Vec[String].create()
     defer parts.destroy()
     let mut start = 0
@@ -260,7 +299,7 @@ fn decode_markdown_text(text: String) -> String {
     while offset < text.len {
         let decoded: Option[(String, i64)] = if at_byte(text, offset) == 38 {
             markdown_entity(text, offset)
-        } else if at_byte(text, offset) == 92 && ascii_punctuation(at_byte(text, offset + 1)) {
+        } else if backslash_escapes && at_byte(text, offset) == 92 && ascii_punctuation(at_byte(text, offset + 1)) {
             Some((raw_slice(text, offset + 1, offset + 2), offset + 2))
         } else { None }
         if let Some(decoded_value) = decoded {
@@ -289,6 +328,16 @@ struct InlineScan {
 }
 
 impl InlineScan {
+    fn html_code_end(mut self, text: String, start: i64) -> Option[i64] {
+        let mut offset = start
+        while offset < text.len && self.remaining > 0 {
+            self.remaining -= 1
+            if token_at(text, offset, "</code>") { return Some(offset) }
+            offset += 1
+        }
+        return None
+    }
+
     fn paired(mut self, text: String, start: i64, open: i64, close: i64) -> Option[i64] {
         let mut depth = 1
         let mut offset = start + 1
@@ -298,6 +347,18 @@ impl InlineScan {
             if byte == 92 && ascii_punctuation(at_byte(text, offset + 1)) {
                 offset += 2
                 continue
+            }
+            if open == 91 && byte == 96 {
+                let run = byte_run(text, offset, 96)
+                let end = self.closing(text, offset + run, 96, run)
+                offset = (end orelse offset) + run
+                continue
+            }
+            if open == 91 && byte == 60 && token_at(text, offset, "<code>") {
+                if let Some(end) = self.html_code_end(text, offset + 6) {
+                    offset = end + 7
+                    continue
+                }
             }
             if byte == open { depth += 1 }
             if byte == close {
@@ -363,10 +424,25 @@ impl InlineScan {
                 } else { offset += run }
                 continue
             }
+            if byte != 96 && next == 60 && token_at(text, offset, "<code>") {
+                if let Some(end) = self.html_code_end(text, offset + 6) {
+                    offset = end + 7
+                    continue
+                }
+            }
+            if byte != 96 && next == 91 {
+                if let Some(resource) = self.resource(text, offset) {
+                    offset = resource.end
+                    continue
+                }
+            }
             if next == byte {
                 let run = byte_run(text, offset, byte)
-                if offset > start && run == width { return Some(offset) }
-                if offset > start && byte == 42 && width == 2 && run == 3 { return Some(offset + 1) }
+                let previous = at_byte(text, offset - 1)
+                let can_close = offset > start &&
+                    (byte == 96 || (!horizontal_space_byte(previous) && previous != 10))
+                if can_close && run == width { return Some(offset) }
+                if can_close && byte == 42 && width == 2 && run == 3 { return Some(offset + 1) }
                 offset += run
             } else { offset += 1 }
         }
@@ -436,6 +512,16 @@ fn parse_inline_runs(text: String, marks: MarkSet, spans: Vec[InlineSpan], depth
             start = offset
             continue
         }
+        if byte == 60 && token_at(text, offset, "<code>") {
+            if let Some(end) = scan.html_code_end(text, offset + 6) {
+                push_span(spans, raw_slice(text, start, offset), marks)
+                let body = decode_inline_text(raw_slice(text, offset + 6, end), false)
+                push_span(spans, body, marks.with_mark(Mark.Code))
+                offset = end + 7
+                start = offset
+                continue
+            }
+        }
         let tag_link = byte == 35 && at_byte(text, offset + 1) == 91
         if byte == 91 || tag_link {
             let open = if tag_link { offset + 1 } else { offset }
@@ -464,7 +550,7 @@ fn parse_inline_runs(text: String, marks: MarkSet, spans: Vec[InlineSpan], depth
             let run = byte_run(text, offset, byte)
             if let Some(mark) = inline_delimiter(byte, run) {
                 let body_start = offset + run
-                if byte == 96 || (!horizontal_space_byte(at_byte(text, body_start)) &&
+                if byte == 96 || (!horizontal_space_byte(at_byte(text, body_start)) && at_byte(text, body_start) != 10 &&
                     (byte != 95 || offset == 0 || !tag_character(at_byte(text, offset - 1)))) {
                     if let Some(end) = scan.closing(text, body_start, byte, run) {
                         push_span(spans, raw_slice(text, start, offset), marks)
