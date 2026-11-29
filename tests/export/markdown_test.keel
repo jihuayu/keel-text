@@ -1,0 +1,81 @@
+//! Markdown round-trip and parser recovery tests.
+
+package tests.export.markdown
+
+import std.text.{byte_slice, contains, repeat}
+import x.text.doc.{BlockKind, Mark}
+import x.text.export.{document_with_frontmatter, export_markdown, frontmatter_text, import_markdown}
+
+test "Markdown round-trips YAML, rich text, and structured blocks" { markdown_round_trip() }
+test "Markdown recovers from invalid UTF-8 and broken delimiters" { markdown_recovery() }
+test "Markdown preserves escaped table cells and normalized rich runs" { markdown_escaping() }
+
+fn markdown_round_trip() {
+    let source = "﻿---\r\ntitle: \"A 文\"\r\nlabels: [one, two]\r\n# keep this\r\n---\r\n\r\n" ++
+        "# Heading\n\nA **bold**, _italic_, `code`, ~~old~~, ==highlight==, [link](https://example.test), #文/tag and $x+y$.\n\n" ++
+        "- first\n  - nested\n- second\n\n1. ordered\n2. second\n\n- [X] complete\n- [ ] open\n\n" ++
+        "> A quote\n>\n> Second paragraph\n\n> [!NOTE] **Remember**\n> A detail\n\n" ++
+        "````keel\nlet f = ```\n````\n\n$$\nx^2\n$$\n\n" ++
+        "| Left | Right |\n| :--- | ---: |\n| **cell** | a\\|b |\n\n" ++
+        "---\n\n![alt](plot.svg)\n: Figure caption\n"
+    let document = import_markdown(source)
+    assert_eq(frontmatter_text(document) orelse "", "title: \"A 文\"\nlabels: [one, two]\n# keep this")
+    assert_eq(document.root_count(), 13)
+    let paragraph = document.root(2) orelse { return assert_msg(false, "missing paragraph") }
+    let bold = paragraph.inline().span(1) orelse { return assert_msg(false, "missing bold span") }
+    assert_msg(bold.marks().contains(Mark.Bold), "bold mark parsed")
+    assert_eq(bold.text(), "bold")
+    let list = document.root(3) orelse { return assert_msg(false, "missing list") }
+    let first = list.child(0) orelse { return assert_msg(false, "missing first item") }
+    assert_eq(first.child_count(), 1)
+    let figure = document.root(12) orelse { return assert_msg(false, "missing figure") }
+    assert_msg(figure.kind() == BlockKind.Figure("plot.svg", "Figure caption"), "figure kind and caption")
+    assert_eq(figure.inline().text(), "alt")
+    let normalized = export_markdown(document)
+    let again = import_markdown(normalized)
+    assert_eq(export_markdown(again), normalized)
+    assert_msg(document.equals(again), "normalized Markdown preserves supported AST shapes")
+    let changed = document_with_frontmatter(document, "title: updated")
+    assert_eq(changed.root_count(), document.root_count())
+    assert_eq(frontmatter_text(changed) orelse "", "title: updated")
+    assert_eq(frontmatter_text(document) orelse "", "title: \"A 文\"\nlabels: [one, two]\n# keep this")
+}
+
+fn markdown_recovery() {
+    let invalid = byte_slice("é", 1, 2)
+    let parsed = import_markdown("text " ++ invalid ++ " after\r\n\r\n**unclosed [link](oops\n\n```rust\nlet x = 1;")
+    assert_eq(parsed.root_count(), 3)
+    let first = parsed.root(0) orelse { return assert_msg(false, "missing repaired text") }
+    assert_eq(first.inline().text(), "text � after")
+    let second = parsed.root(1) orelse { return assert_msg(false, "missing broken inline text") }
+    assert_eq(second.inline().text(), "**unclosed [link](oops")
+    let fence = parsed.root(2) orelse { return assert_msg(false, "missing open code fence") }
+    assert_msg(fence.kind() == BlockKind.CodeFence("rust"), "unterminated fence retains code")
+    assert_eq(fence.inline().text(), "let x = 1;")
+    let broken_yaml = import_markdown("---\nname: missing closer")
+    assert_eq(broken_yaml.root_count(), 2)
+    assert_msg(frontmatter_text(broken_yaml) == None, "unterminated YAML falls back to Markdown")
+    let nested = import_markdown(repeat("> ", 4000) ++ "deep\n")
+    assert_eq(nested.root_count(), 1)
+    let malformed = repeat("[", 8192) ++ "no closing delimiter"
+    let brackets = import_markdown(malformed)
+    let block = brackets.root(0) orelse { return assert_msg(false, "missing bracket text") }
+    assert_eq(block.inline().text(), malformed)
+}
+
+fn markdown_escaping() {
+    let source = "Setext\n======\n\n\\> literal\n\n\\#literal &#32;_spaced&#32;_ &lt;doc&gt; **_both_**\n\n" ++
+        "| head | value |\n| --- | --- |\n| `x\\|y` | a\\|b |\n\n![a\\]b](<plot (2).svg>)\n"
+    let document = import_markdown(source)
+    let normalized = export_markdown(document)
+    assert_msg(contains(normalized, "# Setext"), "normalize Setext headings")
+    assert_msg(contains(normalized, "`x\\|y`"), "code pipe is protected in tables")
+    assert_msg(contains(normalized, "plot&#32;(2).svg"), "figure destination escapes whitespace")
+    assert_msg(document.equals(import_markdown(normalized)), "escaped content round-trips")
+}
+
+fn main() {
+    markdown_round_trip()
+    markdown_recovery()
+    markdown_escaping()
+}
